@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.venv/
+.env
+kaggle.json
+.ipynb_checkpoints/
+models/
+*.safetensors
+*.gguf
+*.pt
+data/private/
+candidates/
+*.bundle
