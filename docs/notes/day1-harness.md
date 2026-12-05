@@ -4,7 +4,7 @@
 
 - Evidence means something real that backsup a claim..
 
-
+Intro to Large Language Models - Andrej Karpathy
 -an llm model is in 2 parts , 1 is training to get a base model , another is fine tuning , internet scraping is done and that is passed through loss compression to get our base model , fine tuning is basically feeding qs and their ans too to tell the llm how to ans qs , 1st stage needs quantity while 2nd quality and how the first is costly thus less frequent while 2nd is much cheaper so companies do it frequently..
 
 -it just predicts the next word acc to its data , like we had in the first stage above , we can also feed in data files / audio/ image to make use and process and ans acc to it 
