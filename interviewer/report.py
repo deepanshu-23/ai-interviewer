@@ -1,0 +1,119 @@
+"""Verdicts, levels and the final report. Rules only: the model has no say here."""
+from .claims import WHOLE_PREFIX
+from .config import H, h
+
+AREAS = ("ownership", "understanding", "design_reasoning")
+
+
+def _unique(evidence, limit=6):
+    out = []
+    for e in evidence:
+        if e and e not in out:
+            out.append(e)
+    return out[:limit]
+
+
+def proof(j):
+    """Evidence of one judged answer: the words of the candidate and the code they relate to."""
+    if j.contradicted:
+        return [e for _, ev in j.contradicted for e in ev]
+    return [e for e in (j.supported or [j.quote_evidence(), j.target.evidence]) if e]
+
+
+def level_from(judged):
+    """Highest level reached by an answer with checked evidence. A contradiction in the same area takes one level off."""
+    good = [j for j in judged if j.level >= 1 and not j.contradicted]
+    bad = [j for j in judged if j.contradicted]
+    if not good:
+        return None, []
+    top = max(good, key=lambda j: (j.level, -j.turn))
+    return max(1, top.level - (1 if bad else 0)), _unique(proof(top) + [e for j in bad for e in proof(j)])
+
+
+def signals(judged):
+    usable = [j for j in judged if j.level >= 0]
+    good = [j for j in usable if j.good]
+    failed = {j.target.id for j in usable if j.failed} - {j.target.id for j in good}
+    return {"judged": len(usable), "supported": len(good), "specific": sum(len(j.details) >= 2 for j in good),
+            "failures": len(failed), "contradictions": sum(bool(j.contradicted or j.admission) for j in usable),
+            "ratio": round(len(good) / len(usable), 2) if usable else 0.0}
+
+
+def project_verdict(judged, p):
+    s = signals(judged)
+    good = [j for j in judged if j.good]
+    bad = [j for j in judged if j.failed and j.level >= 0]
+    copied = len(p["origin"]) >= 2
+    overclaim = [c for c in p["claims"] if c["status"] == "contradicted" and c["claim"].startswith(WHOLE_PREFIX)]
+    origin_ev = [e for _, _, e in p["origin"]]
+    if not good and s["failures"] >= 2 and (s["contradictions"] >= 1 or copied):
+        return "Not Author", _unique([e for j in bad for e in proof(j)] + origin_ev), "failed answers on this project's own code"
+    if s["supported"] >= 2 and s["specific"] >= 1 and s["contradictions"] * 2 <= s["supported"]:
+        ev = _unique([e for j in good for e in proof(j)])
+        if copied:
+            return "Inconclusive", _unique(origin_ev + ev), "good answers, but the repository credits another source"
+        if overclaim:
+            return "Inconclusive", _unique(ev + overclaim[0]["evidence"][1:]), "good answers, but the resume claims teammates' work"
+        return "Author", ev, "specific, correct answers"
+    return "Inconclusive", _unique([e for j in good + bad for e in proof(j)]), "not enough checked answers" if judged else "not asked about"
+
+
+def final_report(projects, reqs, judged, extra):
+    s = signals(judged)
+    rows, asked = [], []
+    for p in projects:
+        mine = [j for j in judged if p["repo"] and j.target.repo == p["repo"].name]
+        v, ev, why = project_verdict(mine, p)
+        if mine:
+            asked.append((v, why, p["title"]))
+        rows.append({"name": p["title"], "repo": p["repo"].name if p["repo"] else None, "verdict": v, "evidence": ev, "why": why})
+    good = [j for j in judged if j.good]
+    bad = [j for j in judged if j.failed and j.level >= 0]
+    not_author = (s["failures"] >= h("not_author_min_failures") and s["contradictions"] >= h("not_author_min_contradictions")
+                  and s["ratio"] <= h("not_author_max_supported_ratio"))
+    author = (s["supported"] >= h("author_min_supported_answers") and s["specific"] >= h("author_min_specific_answers")
+              and s["contradictions"] * 3 <= s["supported"])
+    doubts = [x for x in asked if x[0] == "Not Author" or "another source" in x[1] or "teammates" in x[1]]
+    if not_author or (asked and asked[0][0] == "Not Author" and s["ratio"] <= 0.5):
+        verdict = "Not Author"
+        evidence = _unique([e for j in bad for e in proof(j)] + [e for r in rows if r["verdict"] == "Not Author" for e in r["evidence"]])
+        text = "The candidate could not explain the code of the project they claim to have built."
+    elif author and not doubts and any(x[0] == "Author" for x in asked):
+        verdict, evidence = "Author", _unique([e for j in good for e in proof(j)])
+        text = "The candidate explained the code with true details that the questions did not give away."
+    else:
+        verdict, evidence = "Inconclusive", _unique([e for j in good + bad for e in proof(j)])
+        open_points = [f"{t}: {why}" for v, why, t in asked if v != "Author"]
+        text = "There is not enough evidence for a firm verdict." + (" " + "; ".join(open_points) + "." if open_points else "")
+    skills, gaps = {}, []
+    for a in AREAS:
+        here = [j for j in judged if j.target.area == a]
+        level, ev = level_from(here)
+        skills[a] = {"level": level, "evidence": ev}
+        if level is None:
+            gaps.append(f"{a.replace('_', ' ')} ({'asked, level 1 not reached' if here else 'not asked'})")
+    fit = []
+    for r in reqs:
+        here = [j for j in judged if r["id"] in j.target.reqs]
+        level, ev = level_from(here)
+        fit.append({"requirement": r["text"], "level": level, "evidence": ev + ([{"type": "job_description", "quote": r["text"]}] if ev else [])})
+        if level is None:
+            gaps.append(f"{r['text'].split(':')[0][:60]} ({'asked, level 1 not reached' if here else 'not asked'})")
+    false_claims = [c["claim"] for p in projects for c in p["claims"] if c["status"] == "contradicted"]
+    if false_claims:
+        text += f" {len(false_claims)} resume claim(s) conflict with the repositories: " + " | ".join(false_claims[:4]) + "."
+    if gaps:
+        text += " No level given for: " + ", ".join(gaps) + "."
+
+    def row(name, raw, yes, no, hit):
+        x = H[name]
+        return {"name": name, "raw_value": raw, "threshold": x.value, "verdict": yes if hit else no, "source": f"{x.origin}: {x.why}"}
+    table = [
+        row("author_min_supported_answers", s["supported"], "enough correct answers", "too few correct answers", s["supported"] >= h("author_min_supported_answers")),
+        row("author_min_specific_answers", s["specific"], "enough unprompted details", "too few unprompted details", s["specific"] >= h("author_min_specific_answers")),
+        row("not_author_min_failures", s["failures"], "many failed targets", "few failed targets", s["failures"] >= h("not_author_min_failures")),
+        row("not_author_min_contradictions", s["contradictions"], "conflicts with the code", "no conflict with the code", s["contradictions"] >= 1),
+        row("not_author_max_supported_ratio", s["ratio"], "mostly failed answers", "enough good answers", s["ratio"] <= h("not_author_max_supported_ratio")),
+    ]
+    return {"verdict": verdict, "evidence": evidence, "summary": text, "projects": rows, "skills": skills, "job_fit": fit,
+            "heuristics": table + extra}

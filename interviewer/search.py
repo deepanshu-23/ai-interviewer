@@ -1,0 +1,31 @@
+"""Finds the code an interviewer's own question is about. BM25 over identifiers: exact names matter more than
+meaning here, the repositories are small, and it needs no extra model or GPU memory."""
+import math
+from collections import Counter
+
+from .code import words
+
+_STOP = set("the a an is are was were be to of in on for and or it this that you your did do does how why what when where which "
+            "with if would could can i we they from by as at not have has had use used using about explain tell me project code".split())
+
+
+class Search:
+    def __init__(self, symbols):
+        self.symbols = symbols
+        self.docs = [Counter(w for w in words(s.file + " " + (s.name + " ") * 3 + s.text) if w not in _STOP) for s in symbols]
+        self.size = [sum(d.values()) for d in self.docs]
+        self.mean = sum(self.size) / max(1, len(self.size))
+        df = Counter(w for d in self.docs for w in d)
+        self.idf = {w: math.log(1 + (len(symbols) - n + 0.5) / (n + 0.5)) for w, n in df.items()}
+
+    def top(self, text, k=3, repo=None):
+        q = sorted({w for w in words(text) if w not in _STOP})
+        out = []
+        for i, d in enumerate(self.docs):
+            if repo and self.symbols[i].repo != repo:
+                continue
+            # 1.5 and 0.75 are the usual BM25 constants
+            s = sum(self.idf[w] * d[w] * 2.5 / (d[w] + 1.5 * (0.25 + 0.75 * self.size[i] / self.mean)) for w in q if w in d)
+            if s > 0:
+                out.append((-s, i))
+        return [self.symbols[i] for _, i in sorted(out)[:k]]
