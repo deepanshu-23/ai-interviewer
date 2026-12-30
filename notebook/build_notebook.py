@@ -59,12 +59,13 @@ os.makedirs(os.path.join(WORK, "interviewer"), exist_ok=True)
 sys.path[:0] = [WORK, KIT_DIR]
 print("Kit:", KIT_DIR)
 """)
-for path in ["requirements.txt", "get_model.py"] + sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "interviewer", "*.py"))):
+for path in ["requirements.txt", "get_model.py", "measure.py"] + sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "interviewer", "*.py"))):
     if not path.endswith("__main__.py"):
         cell("code", f"%%writefile ai-interviewer-app/{path}\n{read(path)}")
 cell("code", """
 # Exact versions only. llama.cpp is compiled for the T4 (CUDA architecture 75) from its pinned source package.
-env = {**os.environ, "CMAKE_ARGS": "-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75", "FORCE_CMAKE": "1"}
+env = {**os.environ, "CMAKE_ARGS": "-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75 "
+       "-DLLAVA_BUILD=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined", "FORCE_CMAKE": "1"}
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(WORK, "requirements.txt")], check=True, env=env)
 MODEL = os.path.join(WORK, "model.gguf")
 subprocess.run([sys.executable, os.path.join(WORK, "get_model.py"), MODEL], check=True)
@@ -76,6 +77,12 @@ from harness import run
 from interviewer import Interviewer
 
 print("Interview script:", os.environ.get("HARNESS_SCRIPT") or "none, the interview is interactive")
+""")
+cell("code", """
+# Optional: set this to True to time interviews on all sample candidates and write latency.md. Takes a few minutes.
+MEASURE = False
+if MEASURE:
+    subprocess.run([sys.executable, os.path.join(WORK, "measure.py"), KIT_DIR, "latency.md"], check=True)
 """)
 cell("code", "run(Interviewer())")
 book = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},

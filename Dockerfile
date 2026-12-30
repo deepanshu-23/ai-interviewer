@@ -5,8 +5,9 @@ FROM nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:da6791294b0b04d7e65d87b7451d6f2
 RUN rm -f /etc/apt/sources.list.d/cuda* && apt-get update && apt-get install -y --no-install-recommends python3-pip python3-dev cmake ninja-build git && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY requirements.txt get_model.py ./
+# libcuda comes with the GPU driver at run time, so the linker must accept that it is missing here. The image tools are not needed.
 # GGML_NATIVE is off so the image also runs on a different CPU. Architecture 75 is the T4.
-ENV CMAKE_ARGS="-DGGML_CUDA=on -DGGML_NATIVE=off -DGGML_AVX2=on -DGGML_FMA=on -DGGML_F16C=on -DCMAKE_CUDA_ARCHITECTURES=75"
+ENV CMAKE_ARGS="-DGGML_CUDA=on -DGGML_NATIVE=off -DGGML_AVX2=on -DGGML_FMA=on -DGGML_F16C=on -DCMAKE_CUDA_ARCHITECTURES=75 -DLLAVA_BUILD=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined"
 RUN pip3 install --no-cache-dir --prefix=/install -r requirements.txt
 RUN python3 get_model.py /models/model.gguf
 
