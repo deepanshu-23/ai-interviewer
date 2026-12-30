@@ -141,7 +141,8 @@ def person(levels, contradicted=0):
 def test_not_knowing_alone_is_never_not_author():
     p = {"origin": [], "claims": []}
     assert project_verdict(person([0, 0, 0, 0]), p)[0] == "Inconclusive"
-    assert project_verdict(person([0, 0, 0], contradicted=1), p)[0] == "Not Author"
+    assert project_verdict(person([0, 0, 0], contradicted=1), p)[0] == "Inconclusive"
+    assert project_verdict(person([0, 0, 0], contradicted=2), p)[0] == "Not Author"
     assert project_verdict(person([2, 3]), p)[0] == "Author"
     assert signals(person([2, 3, 0]))["ratio"] == 0.67
 

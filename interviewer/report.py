@@ -36,7 +36,13 @@ def signals(judged):
     failed = {j.target.id for j in usable if j.failed} - {j.target.id for j in good}
     return {"judged": len(usable), "supported": len(good), "specific": sum(len(j.details) >= 2 for j in good),
             "failures": len(failed), "contradictions": sum(bool(j.contradicted or j.admission) for j in usable),
+            "admitted": any(j.admission for j in usable),
             "ratio": round(len(good) / len(usable), 2) if usable else 0.0}
+
+
+def conflicts(s):
+    """One wrong or vague statement can be a slip or a misreading by the model, so two are needed. Admitting it needs only one."""
+    return s["admitted"] or s["contradictions"] >= h("not_author_min_contradictions")
 
 
 def project_verdict(judged, p):
@@ -46,7 +52,7 @@ def project_verdict(judged, p):
     copied = len(p["origin"]) >= 2
     overclaim = [c for c in p["claims"] if c["status"] == "contradicted" and c["claim"].startswith(WHOLE_PREFIX)]
     origin_ev = [e for _, _, e in p["origin"]]
-    if not good and s["failures"] >= 2 and (s["contradictions"] >= 1 or copied):
+    if not good and s["failures"] >= 2 and (conflicts(s) or copied):
         return "Not Author", _unique([e for j in bad for e in proof(j)] + origin_ev), "failed answers on this project's own code"
     if s["supported"] >= 2 and s["specific"] >= 1 and s["contradictions"] * 2 <= s["supported"]:
         ev = _unique([e for j in good for e in proof(j)])
@@ -69,7 +75,7 @@ def final_report(projects, reqs, judged, extra):
         rows.append({"name": p["title"], "repo": p["repo"].name if p["repo"] else None, "verdict": v, "evidence": ev, "why": why})
     good = [j for j in judged if j.good]
     bad = [j for j in judged if j.failed and j.level >= 0]
-    not_author = (s["failures"] >= h("not_author_min_failures") and s["contradictions"] >= h("not_author_min_contradictions")
+    not_author = (s["failures"] >= h("not_author_min_failures") and conflicts(s)
                   and s["ratio"] <= h("not_author_max_supported_ratio"))
     author = (s["supported"] >= h("author_min_supported_answers") and s["specific"] >= h("author_min_specific_answers")
               and s["contradictions"] * 3 <= s["supported"])
@@ -112,7 +118,7 @@ def final_report(projects, reqs, judged, extra):
         row("author_min_supported_answers", s["supported"], "enough correct answers", "too few correct answers", s["supported"] >= h("author_min_supported_answers")),
         row("author_min_specific_answers", s["specific"], "enough unprompted details", "too few unprompted details", s["specific"] >= h("author_min_specific_answers")),
         row("not_author_min_failures", s["failures"], "many failed targets", "few failed targets", s["failures"] >= h("not_author_min_failures")),
-        row("not_author_min_contradictions", s["contradictions"], "conflicts with the code", "no conflict with the code", s["contradictions"] >= 1),
+        row("not_author_min_contradictions", s["contradictions"], "conflicts with the code", "too few conflicts with the code", conflicts(s)),
         row("not_author_max_supported_ratio", s["ratio"], "mostly failed answers", "enough good answers", s["ratio"] <= h("not_author_max_supported_ratio")),
     ]
     return {"verdict": verdict, "evidence": evidence, "summary": text, "projects": rows, "skills": skills, "job_fit": fit,
