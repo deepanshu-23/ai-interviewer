@@ -7,7 +7,7 @@ import pytest
 from interviewer import guard
 from interviewer.code import load_repo
 from interviewer.documents import match_projects, requirements, resume_projects
-from interviewer.judge import Judged, judge, new_details, split_answer
+from interviewer.judge import _ADMITS, Judged, judge, new_details, split_answer
 from interviewer.plan import Target
 from interviewer.ranking import rank
 from interviewer.report import project_verdict, signals
@@ -160,3 +160,14 @@ def test_ranking_ignores_input_order_and_places_inconclusive_between(tmp_path):
     first = rank({"path": str(jd)}, rows)
     assert [r["candidate"] for r in first["ranking"]] == ["c", "b", "a"]
     assert first == rank({"path": str(jd)}, rows[::-1])
+
+
+def test_admissions_are_about_the_code_and_not_about_a_missing_test():
+    for yes in ("I didn't write it.", "Honestly my friend wrote this code.", "I copied the project from GitHub.", "I never read the code"):
+        assert _ADMITS.search(yes), yes
+    for no in ("I didn't write the tests first.", "I did not write that much CSS.", "my teammate wrote the README"):
+        assert not _ADMITS.search(no), no
+
+
+def test_language_keywords_are_not_details():
+    assert new_details("While it runs, truncate and break.", "How?", "while x:\n    truncate(x)\n    break", set()) == []

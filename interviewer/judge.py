@@ -31,18 +31,23 @@ def schema(sentences):
 CONFIRM = {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["true", "false", "unclear"]}}, "required": ["verdict"]}
 MAX_SENTENCES = 6
 
+_THING = r"((it|this|that)\b(?! \w)|(this|that|the) (whole |entire |actual )?(code|project|app|application|repo|repository|function|part|program|system)\b)"
 _ADMITS = re.compile(
-    r"\b(i (did ?n[o']?t|did not|have ?n[o']?t) (write|wrote|build|built|make|made|code|coded|do) (it|this|that|the)\b"
-    r"|(my )?(friend|teammate|senior|brother|roommate|freelancer) (wrote|built|made|did|coded) (it|this|that|the)\b"
-    r"|(copied|took|downloaded|cloned) (it|this|that|the \w+) from)", re.I)
-_UNKNOWN = re.compile(r"\b(i (do ?n[o']?t|do not) (know|remember|recall)|no idea|not sure|can'?t (say|remember|recall)|i forgot)\b", re.I)
+    rf"\b(i (did ?n[o']?t|did not|have ?n[o']?t|never) (write|wrote|written|build|built|make|made|code|coded|do|read) {_THING}"
+    rf"|(my )?(friend|teammate|senior|brother|roommate|freelancer) (wrote|built|made|did|coded) {_THING}"
+    r"|(copied|took|downloaded|cloned) (it|this|that|the (code|project|repo|app)) from)", re.I)
+_UNKNOWN = re.compile(r"\b(i (do ?n[o']?t|do not) (know|remember|recall)|no idea|not (sure|familiar)|(did ?n[o']?t|never) read the code|can'?t (say|remember|recall)|i forgot)\b", re.I)
 # Words any textbook answer would contain. Naming them does not show knowledge of this project.
 _GENERIC = set("""cache cached caching key keys value values user users data database db request requests response server client api
 code function functions class method methods return returns error errors time python java javascript redis sql query table list dict
 string number true false none null self test tests file files name names type types set get post put delete update add check result
 results load save read write open close start stop process performance scalability security efficient memory speed fast slow system
 service model train training input output config app main index item items count total limit store stored handle handling lock thread
-threads token tokens hash password expire expires ttl window rate""".split())
+threads token tokens hash password expire expires ttl window rate
+while break continue finally catch throw throws raise async await yield import export const static public private protected void
+final switch default lambda print assert boolean float double using where which there these those their about after before first
+again other content contents starts matters means makes needs every never always might would could should does being because
+truncate corrupt corrupted invalid wrong right simple clean valid validate handler""".split())
 
 
 @dataclass
@@ -178,10 +183,11 @@ def judge(model, turn, target, question, raw_answer, vocabulary, earlier=()):
     else:
         j.contradicted = conflicts
     # Levels, following the scale: 1 what, 2 how, 3 why, 4 adapt. From level 2 up, at least one sentence must agree with
-    # the code and the answer must name a true detail that the question did not give away.
+    # the code and the answer must name a true detail that the question did not give away. A change that does not exist yet has no
+    # names in the code, so there two agreeing sentences are enough.
     if j.supported or j.details:
         j.level = 1
-    if j.supported and (j.details or len(j.supported) >= 4):
+    if j.supported and (j.details or target.kind == "extend" and len(j.supported) >= 4):     # two sentences, two quotes each
         if "what_code_does" in kinds or j.details:
             j.level = 2
         if "reason_or_tradeoff" in kinds:
