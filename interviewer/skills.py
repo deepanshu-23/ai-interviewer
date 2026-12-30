@@ -32,13 +32,13 @@ SKILLS = {
     "Deep learning": (r"deep learning|neural|pytorch|tensorflow|keras|computer vision", r"\btorch\b|tensorflow|keras"),
     "NLP or LLMs": (r"\bnlp\b|\bllms?\b|natural language|transformers|\brag\b|generative ai", r"transformers|langchain|openai|spacy|nltk|llama"),
     "Data analysis": (r"pandas|numpy|data analysis|analytics", r"\bpandas\b|\bnumpy\b"),
-    "Data structures and algorithms": (r"data structures?|algorithms?|problem.solving", r"heapq|deque|bisect|priorityqueue|binary.?search|\bheap\b|\btrie\b|\bdfs\b|\bbfs\b|sliding_?window"),
+    "Data structures and algorithms": (r"data structures?|algorithms?|problem.solving", r"tombstone|hash_?table|linked.?list|heapq|deque|bisect|priorityqueue|binary.?search|\bheap\b|\btrie\b|\bdfs\b|\bbfs\b|sliding_?window"),
     "System design": (r"system design|scalab\w*|distributed|microservices?|high.availability", r"shard|replica|load.?balanc|consistent.?hash|circuit.?breaker|rate.?limit"),
     "HTML and CSS": (r"\bhtml|\bcss\b|responsive", r"<html|display:\s*(flex|grid)|@media|<!doctype"),
     "Object-oriented design": (r"object.oriented|\boop\b", r"^\s*(public |abstract |final |export )*(class|interface) \w+"),
     "File storage": (r"file (formats?|storage)|storing data|storage format|write.ahead|append.only|persist\w*", r"fsync|os\.replace|writefile|fopen|open\([^)]*['\"][wa]b?['\"]|\.write\("),
     "Data files (CSV, JSON)": (r"\bcsv\b|data files", r"\bcsv\b|json\.(loads?|dumps?|parse|stringify)"),
-    "Git": (r"\bgit\b|version control", None), "Linux": (r"linux|shell|bash", r"#!/bin/(ba)?sh"),
+    "Git": (r"\bgit\b|version control", None), "Linux": (r"linux|shell script\w*|bash", r"#!/bin/(ba)?sh|unistd\.h|\bfsync\(|sys/\w+\.h"),
 }
 EXT = {"Python": (".py", ".ipynb"), "JavaScript": (".js", ".jsx", ".mjs"), "TypeScript": (".ts", ".tsx"), "Java": (".java",),
        "Go": (".go",), "C++": (".cpp", ".cc", ".hpp"), "Rust": (".rs",)}

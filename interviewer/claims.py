@@ -34,7 +34,7 @@ def check_claims(model, project, repo, own, search, budget):
             continue
         near = search.top(bullet, 3, repo.name)
         # In a team project, compare the claimed part with who wrote it.
-        if own["known"] and own["authors"] > 1 and near and share_of(near[0], own) < 0.2:
+        if own["known"] and own["authors"] > 1 and near and not _WHOLE.search(bullet) and share_of(near[0], own) < 0.2:
             elsewhere.append((near[0], bullet))
         if missing or _OUTCOME.search(bullet) or not near or budget[0] <= 0:
             out.append({"claim": bullet, "status": "unverifiable", "evidence": cite})

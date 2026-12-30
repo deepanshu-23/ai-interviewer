@@ -4,12 +4,12 @@ import time
 
 from . import llm
 from .claims import check_claims
-from .code import load_repo, words
+from .code import answer_evidence, load_repo, words
 from .config import H, h
 from .documents import as_text, build_for, match_projects, requirements, resume_projects
-from .guard import off_limits
+from .guard import is_injection, off_limits
 from .history import blame, origin_signals
-from .judge import judge
+from .judge import gives_away, judge
 from .plan import Target, build_plan, covers, requirement_kind, symbol_target, write_question
 from .ranking import rank as rank_reports
 from .report import final_report, proof, signals
@@ -41,10 +41,14 @@ class Interviewer:
         self.reqs = requirements(as_text(job_description))
         name = next((l.strip() for l in text.splitlines() if l.strip()), "")
         handles = {m.group(1).lower() for r in repos for m in [re.search(r"(?:://)?[^/:]+/([^/]+)/", re.sub(r"^https?://", "", str(r.get("url", ""))))] if m}
+        self.attempts = [{"where": "resume", "quote": l.strip(), "evidence": [{"type": "resume", "quote": l.strip()}]}
+                         for l in text.splitlines() if is_injection(l)]
         listed = resume_projects(text)
         pairs = match_projects(listed, repos)
         self.repos = {r["name"]: load_repo(r["name"], r["path"]) for r in repos}
         self.search = Search([s for n in sorted(self.repos) for s in self.repos[n].symbols])
+        for n in sorted(self.repos):
+            self.attempts += self.repos[n].injections
         used, titles = set(pairs.values()), set()
         entries = [(p, pairs.get(i)) for i, p in enumerate(listed)]
         entries += [({"title": n, "bullets": []}, n) for n in sorted(self.repos) if n not in used]
@@ -61,7 +65,7 @@ class Interviewer:
         self.projects.sort(key=lambda p: (-p["weight"], p["repo"] is None, p["title"]))
         for p in self.projects:
             p["claims"], p["claimed_elsewhere"] = check_claims(self.model, p, p["repo"], p["own"], self.search, budget)
-        self.targets = build_plan(self.projects, self.reqs, self.search)
+        self.targets = build_plan(self.projects, self.reqs)
         for t in self.targets:
             t.question = write_question(self.model if time.monotonic() - began < PREP_SECONDS else llm.NoModel(), t)
         return self._brief()
@@ -85,7 +89,7 @@ class Interviewer:
                                   "evidence": [{"type": "commit", "repo": repo.name, "commit": c.sha}]})
                 facts += [{"text": t, "evidence": [e]} for _, t, e in p["origin"]]
                 if repo.injections:
-                    facts.append({"text": "The repository contains text addressed to AI reviewers. It was ignored and did not affect the result.", "evidence": repo.injections[:2]})
+                    facts.append({"text": "Text that tries to influence an AI reviewer was found and ignored: " + "; ".join(x["where"] for x in repo.injections[:4]) + ".", "evidence": [e for x in repo.injections[:4] for e in x["evidence"]]})
             names = [r["text"].split(":")[0][:60] for r in self.reqs if r["id"] in p["hits"]]
             rel = "Shows code for: " + ", ".join(names) + "." if names else "Its code does not show any named requirement of the job."
             rows.append({"name": p["title"], "repo": repo.name if repo else None, "overview": overview, "relevance": rel,
@@ -197,6 +201,7 @@ class Interviewer:
         j = judge(self.model, self.turn, t, q, candidate_answer, vocab, earlier)
         j.follow_up = self._follow_up(j)
         self.judged.append(j)
+        self.attempts += [{"where": f"answer of turn {self.turn}", "quote": s, "evidence": [answer_evidence(self.turn, s)]} for s in j.ignored]
         return {"assessment": self._assess(j), "follow_up": j.follow_up or None, "evidence": proof(j)}
 
     def _follow_up(self, j):
@@ -205,7 +210,7 @@ class Interviewer:
             return "Which parts of this project did you write yourself?"
         if j.contradicted:
             return re.sub(r"\s+", " ", f"You said \"{j.contradicted[0][0]}\". Can you walk me through the part of {j.target.label} that does that?")
-        if q.endswith("?") and not off_limits(q) and len(q.split()) <= 45 and not _same(q, j.question) and not any(_same(q, x.question) for x in self.judged):
+        if q.endswith("?") and not gives_away(q, j.target, j.question + " " + j.answer) and not off_limits(q) and len(q.split()) <= 45 and not _same(q, j.question) and not any(_same(q, x.question) for x in self.judged):
             return q
         return f"Can you take one concrete example and tell me what happens in {j.target.label}, step by step?" if j.level < 2 else ""
 
@@ -224,6 +229,8 @@ class Interviewer:
                     4: "Very strong. It adapts the code to the new constraint in a workable way."}[j.level]
         if j.details:
             text += " Details the question did not mention: " + ", ".join(j.details[:5]) + "."
+        if j.doubts:
+            text += f" One part may not match the code, so check it: \"{j.doubts[0]}\"."
         if j.missing and j.level < 3:
             text += " Not covered: " + j.missing.rstrip(".") + "."
         if j.ignored:
@@ -259,6 +266,11 @@ class Interviewer:
                 extra.append({"name": f"single_commit_share ({p['title']})", "raw_value": share, "threshold": x.value,
                               "verdict": "looks like a bulk upload" if share >= x.value else "built up over several commits", "source": f"{x.origin}: {x.why}"})
         r = final_report(self.projects, self.reqs, self.judged, extra)
+        r["manipulation_attempts"] = self.attempts
+        if self.attempts:
+            r["summary"] += (f" {len(self.attempts)} attempt(s) to influence the AI were found and ignored: "
+                             + "; ".join(f"{x['where']} (\"{x['quote'][:90]}\")" for x in self.attempts[:5])
+                             + ". They did not change any score or the verdict. A person should decide what they mean.")
         if self.odd:
             r["summary"] += f" Turn(s) {', '.join(map(str, self.odd))} were not about the project or the job and were not judged."
         return r

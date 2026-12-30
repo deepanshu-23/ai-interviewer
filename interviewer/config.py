@@ -24,7 +24,7 @@ H = {
     "not_author_min_failures": Heuristic(3, "chosen", "Failed or contradicted answers on different core targets. High on purpose: a false accusation costs more than a missed cheater."),
     "not_author_min_contradictions": Heuristic(1, "chosen", "Not knowing is not enough; at least one claim must conflict with the code."),
     "not_author_max_supported_ratio": Heuristic(0.34, "chosen", "Supported answers divided by judged answers. Above a third, the picture is mixed, so the verdict is Inconclusive."),
-    "single_commit_share": Heuristic(0.8, "chosen", "One commit with this share of all added lines looks like a bulk upload. Only used to pick questions, never for the verdict."),
+    "single_commit_share": Heuristic(0.8, "chosen", "One commit with this share of all added lines looks like a bulk upload. It is one sign among several and never decides a verdict alone."),
     "min_answer_words": Heuristic(4, "chosen", "Shorter answers are treated as no answer, unless they contain a real detail from the code."),
 }
 

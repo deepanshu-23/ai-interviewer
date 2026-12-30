@@ -28,7 +28,7 @@ DECISIONS = [
     ("background work", r"\b(queue\w*|worker\w*|celery|kafka|rabbitmq|bullmq)\b", "fast replies against extra moving parts"),
     ("async or parallel work", r"\b(asyncio|await|goroutine|threadpool\w*|promise\.all|executor\w*)\b", "throughput against complexity"),
     ("password and token handling", r"\b(bcrypt|argon2|hashlib|jwt|hmac|sha256)\b", "security against cost and convenience"),
-    ("pagination", r"\b(paginat\w*|offset|cursor|page_size|per_page)\b", "simple queries against speed on big tables"),
+    ("pagination", r"\b(paginat\w*|page_size|per_page|limit\b.{0,40}\boffset|offset\b.{0,40}\blimit)\b", "simple queries against speed on big tables"),
     ("indexing", r"\b(create index|createindex|index=true|ensureindex)\b", "faster reads against slower writes"),
     ("model training", r"\b(train_test_split|cross_val\w*|learning_rate|early_?stopping|dropout|class_weight|stratify)\b", "fit against generalisation"),
     ("search and similarity", r"\b(embedding\w*|cosine\w*|faiss|bm25|tfidf\w*)\b", "recall against speed and memory"),
@@ -193,6 +193,13 @@ def commit_diff(repo, sha, file, limit=45):
     return clean_lines("\n".join(lines[:limit]))[0]
 
 
+_TEST = re.compile(r"(^|/)(tests?|__tests__|spec)(/|_)|[._]test\.|[._]spec\.|(^|/)test_|Test\.\w+$")
+
+
+def is_test(path):
+    return bool(_TEST.search(path))
+
+
 def words(text):
     """Lower-case words, with identifiers also split into their parts."""
     out = []
@@ -219,7 +226,7 @@ def load_repo(name, path):
                 text = fh.read()
             for i, line in enumerate(text.split("\n"), 1):
                 if is_injection(line):
-                    repo.injections.append(code_evidence(name, rel, i, i))
+                    repo.injections.append({"where": f"{name}/{rel} line {i}", "quote": line.strip()[:200], "evidence": [code_evidence(name, rel, i, i)]})
             repo.files[rel] = text
             if ext == ".ipynb":
                 repo.symbols += _notebook(name, rel, text)
@@ -231,16 +238,17 @@ def load_repo(name, path):
     repo.commits = _history(path)
     for c in repo.commits:
         if is_injection(c.subject):
-            repo.injections.append(commit_evidence(name, c.sha))
+            repo.injections.append({"where": f"{name} commit {c.sha[:8]}", "quote": c.subject[:200], "evidence": [commit_evidence(name, c.sha)]})
     churn = {}
     for c in repo.commits:
         for f, _, _ in c.files:
             churn[f] = churn.get(f, 0) + 1
     for s in repo.symbols:
-        test = bool(re.search(r"(^|/)(tests?|__tests__|spec)(/|_)|[._]test\.|[._]spec\.|test_", s.file))
+        test = is_test(s.file)
         size = min(s.end - s.start, 60) / 60
         s.score = round(size + min(s.branches, 8) / 8 + 0.8 * min(len(s.decisions), 3)
-                        + 0.1 * min(churn.get(s.file, 0), 5) - (3 if test else 0), 4)
+                        + 0.1 * min(churn.get(s.file, 0), 5) - (3 if test else 0)
+                        - (0.8 if s.name.lower() in ("main", "run", "init", "__init__") else 0), 4)
         repo.vocabulary |= {w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", s.text)}
     repo.symbols.sort(key=lambda s: (-s.score, s.file, s.start))
     return repo

@@ -8,7 +8,7 @@ from .guard import clean_lines
 from .skills import mentioned
 
 _SECTION = re.compile(r"^\W*(education|experience|work experience|skills|technical skills|achievements?|certifications?|"
-                      r"awards?|interests|hobbies|summary|objective|positions?.*|extracurricular.*|projects?|personal projects|"
+                      r"awards?|interests|hobbies|summary|objective|positions?.*|extracurricular.*|activities|volunteer\w*|leadership|coursework|projects?|personal projects|"
                       r"academic projects|key projects|selected projects|contact|languages|publications)\W*$", re.I)
 _LINK = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+/[\w.-]+/([\w-]+)", re.I)
 _BULLET = re.compile(r"^\s*(?:[-*•▪●◦–]|\d+[.)])\s+")

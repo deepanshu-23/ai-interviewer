@@ -1,0 +1,85 @@
+"""Writes notebook/ai_interviewer.ipynb with the current source code inside it. Run it after every change to interviewer/."""
+import glob
+import json
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def cell(kind, text):
+    c = {"cell_type": kind, "metadata": {}, "source": text.strip("\n").splitlines(True), "id": f"c{len(cells)}"}
+    if kind == "code":
+        c.update(execution_count=None, outputs=[])
+    cells.append(c)
+
+
+cells = []
+cell("markdown", """
+# AI interviewer
+
+Set the accelerator to **GPU T4** and turn **Internet on** for the setup cells. Add the starter kit as a dataset, then run all cells.
+Installing llama.cpp for the GPU takes several minutes the first time.
+""")
+cell("code", """
+import os
+import subprocess
+import sys
+
+
+def is_kit(folder):
+    return os.path.isfile(os.path.join(folder, "harness", "__init__.py")) and os.path.isdir(os.path.join(folder, "candidates"))
+
+
+def places():
+    if os.environ.get("STARTER_KIT_DIR"):
+        yield os.environ["STARTER_KIT_DIR"]
+    folder = os.getcwd()
+    while True:
+        yield folder
+        yield os.path.join(folder, "starter-kit")
+        if os.path.dirname(folder) == folder:
+            break
+        folder = os.path.dirname(folder)
+    for folder, subfolders, _ in os.walk("/kaggle/input"):
+        subfolders.sort()
+        yield folder
+    yield "/content/starter-kit"
+
+
+KIT_DIR = next((os.path.abspath(p) for p in places() if is_kit(p)), None)
+if KIT_DIR is None:
+    raise RuntimeError("Starter kit not found. Add it as a Kaggle dataset, or copy it to /content/starter-kit in Colab.")
+WORK = os.path.abspath("ai-interviewer-app")
+os.makedirs(os.path.join(WORK, "interviewer"), exist_ok=True)
+sys.path[:0] = [WORK, KIT_DIR]
+print("Kit:", KIT_DIR)
+""")
+for path in ["requirements.txt", "get_model.py"] + sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "interviewer", "*.py"))):
+    if not path.endswith("__main__.py"):
+        cell("code", f"%%writefile ai-interviewer-app/{path}\n{read(path)}")
+cell("code", """
+# Exact versions only. llama.cpp is compiled for the T4 (CUDA architecture 75) from its pinned source package.
+env = {**os.environ, "CMAKE_ARGS": "-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75", "FORCE_CMAKE": "1"}
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(WORK, "requirements.txt")], check=True, env=env)
+MODEL = os.path.join(WORK, "model.gguf")
+subprocess.run([sys.executable, os.path.join(WORK, "get_model.py"), MODEL], check=True)
+os.environ["MODEL_PATH"] = MODEL
+""")
+cell("code", """
+# Setup is done. Nothing below this line uses the network.
+from harness import run
+from interviewer import Interviewer
+
+print("Interview script:", os.environ.get("HARNESS_SCRIPT") or "none, the interview is interactive")
+""")
+cell("code", "run(Interviewer())")
+book = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                                     "accelerator": "GPU", "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+with open(os.path.join(ROOT, "notebook", "ai_interviewer.ipynb"), "w", encoding="utf-8") as f:
+    json.dump(book, f, indent=1, ensure_ascii=False)
+    f.write("\n")

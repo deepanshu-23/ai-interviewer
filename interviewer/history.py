@@ -6,6 +6,8 @@ from collections import Counter
 from .code import LANG, code_evidence, commit_evidence, git, words
 from .config import h
 
+_NOT = re.compile(r"\b(without|not|never|no|any)\b", re.I)
+_LESSON = re.compile(r"\bas we saw\b|\bin (this|the (last|next|previous)) (video|lesson|chapter|part)\b|^\W*(chapter|lesson) \d+\b", re.I)
 _COURSE = re.compile(r"\b(tutorial|(video|blog|youtube|this|the) series|online course|course (site|repo\w*|by)|boilerplate|starter code|"
                      r"finished code|follow(ing)? along|bootcamp|udemy|forked from|adapted from|copied from|based on (a|the|this) (tutorial|video|repo\w*|project|article))\b", re.I)
 
@@ -56,9 +58,15 @@ def origin_signals(repo, name):
     hit = None
     for f, text in repo.files.items():
         if f.lower().startswith("readme"):
-            hit = next(((f, i) for i, l in enumerate(text.split("\n"), 1) if _COURSE.search(l)), None)
+            hit = next(((f, i) for i, l in enumerate(text.split("\n"), 1) if _COURSE.search(l) and not _NOT.search(l)), None)
             if hit:
                 out.append(("course", "The README mentions a course, series or another source.", code_evidence(repo.name, hit[0], hit[1], hit[1])))
+                break
+    for f, text in sorted(repo.files.items()):
+        if "." + f.rsplit(".", 1)[-1].lower() in LANG:
+            i = next((i for i, l in enumerate(text.split("\n"), 1) if _LESSON.search(l) and l.lstrip()[:1] in "/#*"), None)
+            if i:
+                out.append(("lesson notes", "Comments in the code read like course or video material.", code_evidence(repo.name, f, i, i)))
                 break
     for c in repo.commits:
         removed = [l for l in git(repo.path, "show", "--format=", "--no-ext-diff", "--no-textconv", "-U0", c.sha, "--", "README.md").splitlines()

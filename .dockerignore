@@ -1,0 +1,8 @@
+.git
+docs
+doc
+tests
+notebook
+runs
+**/__pycache__
+*.gguf
