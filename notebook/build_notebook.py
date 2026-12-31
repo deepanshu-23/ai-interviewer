@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,6 +64,15 @@ for path in ["requirements.txt", "get_model.py", "measure.py"] + sorted(os.path.
     if not path.endswith("__main__.py"):
         cell("code", f"%%writefile ai-interviewer-app/{path}\n{read(path)}")
 cell("code", """
+import shutil
+
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"     # Kaggle offers two T4s, the system must fit on one
+if not shutil.which("nvidia-smi"):
+    raise RuntimeError("No GPU found. Set the accelerator to GPU T4 and run all cells again.")
+if not shutil.which("nvcc") and os.path.isfile("/usr/local/cuda/bin/nvcc"):
+    os.environ["PATH"] += ":/usr/local/cuda/bin"
+if not shutil.which("nvcc"):
+    raise RuntimeError("The CUDA compiler nvcc is missing in this notebook image.")
 # Exact versions only. llama.cpp is compiled for the T4 (CUDA architecture 75) from its pinned source package.
 env = {**os.environ, "CMAKE_ARGS": "-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75 "
        "-DLLAVA_BUILD=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined", "FORCE_CMAKE": "1"}
@@ -90,3 +100,20 @@ book = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", 
 with open(os.path.join(ROOT, "notebook", "ai_interviewer.ipynb"), "w", encoding="utf-8") as f:
     json.dump(book, f, indent=1, ensure_ascii=False)
     f.write("\n")
+
+
+def speed_test(kit_zip, out):
+    """A private notebook that only measures speed: the starter kit is inside it, and there is no live interview at the end."""
+    import base64
+    data = base64.b64encode(open(kit_zip, "rb").read()).decode()
+    first = {**cells[0], "id": "kit", "cell_type": "code", "execution_count": None, "outputs": [], "source": [
+        "# Unpacks the starter kit\n", "import base64, io, os, zipfile\n", f'DATA = "{data}"\n',
+        "zipfile.ZipFile(io.BytesIO(base64.b64decode(DATA))).extractall('kit')\n",
+        "os.environ['STARTER_KIT_DIR'] = next(d for d, s, _ in os.walk('kit') if 'harness' in s and 'candidates' in s)\n"]}
+    rest = [{**c, "source": [line.replace("MEASURE = False", "MEASURE = True") for line in c["source"]]} for c in cells[1:-1]]
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({**book, "cells": [first] + rest}, f)
+
+
+if len(sys.argv) == 3:
+    speed_test(sys.argv[1], sys.argv[2])
