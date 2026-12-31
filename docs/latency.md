@@ -11,6 +11,8 @@ Measured on Kaggle, one Tesla T4, on 31 December 2026. Times in seconds, recorde
 | candidate_05 | 48.3 | 0.00 / 0.00 | 3.16 / 3.29 | 0.00 / 0.00 |
 | candidate_06 | 38.5 | 0.00 / 0.00 | 3.41 / 3.60 | 0.00 / 0.00 |
 
+These times are from before the resume check got up to 12 extra short model calls, so preparation is now slightly longer.
+
 Limits: 600 s for preparation, 20 s for every other call. All six runs finished with exit code 0.
 
 Peak GPU memory: 3835 MiB of the T4's 16 GB. Model file: 2.5 GB.
