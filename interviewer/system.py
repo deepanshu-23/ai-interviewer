@@ -19,7 +19,10 @@ from .skills import find_proof
 OVERVIEW = {"type": "object", "properties": {"what": {"type": "string", "maxLength": 260}, "facts": {"type": "array", "maxItems": 3, "items": {
     "type": "object", "properties": {"function": {"type": "string", "maxLength": 80}, "fact": {"type": "string", "maxLength": 170}},
     "required": ["function", "fact"]}}}, "required": ["what", "facts"]}
+_YES_NO = re.compile(r"(does|do|did|is|are|was|were|has|have|had|can|could|will|would|should)\b(?! you (explain|describe|walk|tell|show|give))", re.I)   # a guess answers these
 PREP_SECONDS = 420      # Safety stop: after this, remaining questions use templates. Not reached in normal runs.
+# What an interviewer types to accept the suggested question in the text harness.
+_ACCEPT = re.compile(r"\W*(ask|ask (it|this|that)( question)?|yes|y|ok(ay)?|sure|go( ahead)?|next|continue|enter|same|suggested( question)?)\W*", re.I)
 CLAIM_CHECKS = 12       # Model calls spent on resume claims, most relevant project first.
 
 
@@ -36,7 +39,7 @@ class Interviewer:
     # ---- prepare ----
     def start(self, resume, repos, job_description, build_results, mode="copilot"):
         began = time.monotonic()
-        self.mode, self.judged, self.current, self.waiting, self.turn, self.odd, self.followed = mode, [], None, None, 0, [], set()
+        self.mode, self.judged, self.current, self.waiting, self.turn, self.odd, self.followed, self.skipped = mode, [], None, None, 0, [], set(), {}
         text = as_text(resume)
         self.reqs = requirements(as_text(job_description))
         name = next((l.strip() for l in text.splitlines() if l.strip()), "")
@@ -121,7 +124,10 @@ class Interviewer:
 
     # ---- interview ----
     def _left(self):
-        return [t for t in self.targets if not any(j.target is t for j in self.judged) and not self._settled(t)]
+        """Planned targets that are still open. One that was offered but not asked goes to the back, and is dropped after two offers."""
+        done = [j.target for j in self.judged]
+        left = [t for t in self.targets if t not in done and self.skipped.get(t.id, 0) < 2 and not self._settled(t)]
+        return sorted(left, key=lambda t: self.skipped.get(t.id, 0))
 
     def suggest(self):
         if self.turn >= h("max_questions"):
@@ -130,15 +136,19 @@ class Interviewer:
         s = signals(self.judged)
         if self.mode == "ai_only" and s["failures"] >= h("not_author_min_failures") + 2 and not s["supported"] and s["contradictions"]:
             return self._stop("Several answers failed and conflict with the code, so more questions would not change the result.")
-        if last and last.follow_up and not last.good and not last.admission and last.target.id not in self.followed \
-                and h("max_questions") - self.turn > min(len(left), 3):
+        # One follow-up at most on the same code, and none after "I don't know": a second try there only makes people nervous.
+        again = len(self.judged) > 1 and self.judged[-2].target.evidence == last.target.evidence
+        if last and last.follow_up and not last.good and not last.admission and not last.unknown and not again \
+                and last.target.id not in self.followed and h("max_questions") - self.turn > min(len(left), 3):
             self.followed.add(last.target.id)
             return self._offer(last.target, last.follow_up,
                                "The last answer conflicts with the code, so give the candidate a chance to explain." if last.contradicted
                                else "The last answer was too general to check, so go one step deeper on the same code.")
         if not left:
             return self._stop("Every planned area has been covered.")
-        return self._offer(left[0], left[0].question, ("The last area is clear, so move on. " if last and last.good else "") + left[0].reason)
+        move = "" if not last else "The last area is clear, so move on. " if last.good else \
+            "The candidate does not remember that part, so try another one. " if last.unknown else "That part stays open, so try another one. " if again else ""
+        return self._offer(left[0], left[0].question, move + left[0].reason)
 
     def _offer(self, t, question, reason):
         self.waiting = (t, question)
@@ -160,7 +170,13 @@ class Interviewer:
     def asked(self, question):
         self.turn += 1
         q = re.sub(r"\s+", " ", question).strip()
-        self.current = (self.waiting[0] if self.waiting and _same(q, self.waiting[1]) else self._locate(q), q)
+        if self.waiting and (_ACCEPT.fullmatch(q) or _same(q, self.waiting[1])):
+            self.current = (self.waiting[0], self.waiting[1] if _ACCEPT.fullmatch(q) else q)
+        else:
+            if self.waiting and self.waiting[1] == self.waiting[0].question:
+                self.skipped[self.waiting[0].id] = self.skipped.get(self.waiting[0].id, 0) + 1
+            self.current = (self._locate(q), q)
+        self.waiting = None
         return {}
 
     def _locate(self, q):
@@ -198,7 +214,8 @@ class Interviewer:
             return {"assessment": "This question is not about the project or the job, so the answer is not judged.", "follow_up": None, "evidence": []}
         vocab = self.repos[t.repo].vocabulary if t.repo in self.repos else set()
         earlier = [j.answer[:250] for j in self.judged if j.target.repo == t.repo][-2:]
-        j = judge(self.model, self.turn, t, q, candidate_answer, vocab, earlier)
+        heard = " ".join([t.project, t.topic] + [x.question for x in self.judged if x.target.repo == t.repo])
+        j = judge(self.model, self.turn, t, q, candidate_answer, vocab, earlier, heard)
         j.follow_up = self._follow_up(j)
         self.judged.append(j)
         self.attempts += [{"where": f"answer of turn {self.turn}", "quote": s, "evidence": [answer_evidence(self.turn, s)]} for s in j.ignored]
@@ -210,9 +227,15 @@ class Interviewer:
             return "Which parts of this project did you write yourself?"
         if j.contradicted:
             return re.sub(r"\s+", " ", f"You said \"{j.contradicted[0][0]}\". Can you walk me through the part of {j.target.label} that does that?")
-        if q.endswith("?") and not gives_away(q, j.target, j.question + " " + j.answer) and not off_limits(q) and len(q.split()) <= 45 and not _same(q, j.question) and not any(_same(q, x.question) for x in self.judged):
+        if j.unknown:
+            return f"That is fine. Which part of {j.target.project} do you remember best, and how does it work?"
+        if q.endswith("?") and not _YES_NO.match(q) and not gives_away(q, j.target, j.question + " " + j.answer) and not off_limits(q) and len(q.split()) <= 45 and not _same(q, j.question) and not any(_same(q, x.question) for x in self.judged):
             return q
-        return f"Can you take one concrete example and tell me what happens in {j.target.label}, step by step?" if j.level < 2 else ""
+        if j.level >= 2:
+            return ""
+        if j.target.kind == "history":
+            return "What did you actually see go wrong before this change, and how did you check that it was fixed?"
+        return f"Can you take one concrete example and tell me what happens in {j.target.label}, step by step?"
 
     def _assess(self, j):
         if j.level < 0:

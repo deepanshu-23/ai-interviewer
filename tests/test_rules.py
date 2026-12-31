@@ -10,6 +10,9 @@ from interviewer.documents import match_projects, requirements, resume_projects
 from interviewer.judge import _ADMITS, Judged, judge, new_details, split_answer
 from interviewer.plan import Target
 from interviewer.ranking import rank
+from interviewer.llm import NoModel
+from interviewer.search import Search
+from interviewer.system import Interviewer
 from interviewer.report import project_verdict, signals
 
 RESUME = """Asha Example
@@ -171,3 +174,35 @@ def test_admissions_are_about_the_code_and_not_about_a_missing_test():
 
 def test_language_keywords_are_not_details():
     assert new_details("While it runs, truncate and break.", "How?", "while x:\n    truncate(x)\n    break", set()) == []
+
+
+def interviewer_with(*targets):
+    s = Interviewer(NoModel())
+    s.mode, s.judged, s.current, s.waiting, s.turn, s.odd, s.followed, s.skipped = "copilot", [], None, None, 0, [], set(), {}
+    s.attempts, s.repos, s.projects, s.reqs, s.search = [], {}, [], [], Search([])
+    s.targets = list(targets)
+    return s
+
+
+def planned(i):
+    t = target()
+    return Target(**{**t.__dict__, "id": f"T{i}", "question": f"Planned question number {i} about topic{i}?", "evidence": {**t.evidence, "start_line": i}})
+
+
+def test_a_question_is_not_repeated_after_ask_it_and_i_dont_know():
+    s = interviewer_with(planned(1), planned(2), planned(3))
+    asked = []
+    for _ in range(3):
+        q = s.suggest()["question"]
+        asked.append(q)
+        s.asked("ask it")
+        s.record("i dont know to be honest, been some time")
+    assert asked == [t.question for t in s.targets] and s.suggest()["question"] is None
+
+
+def test_a_skipped_question_goes_to_the_back():
+    s = interviewer_with(planned(1), planned(2))
+    s.suggest()
+    s.asked("How long did the whole thing take?")
+    s.record("i dont know")
+    assert s.suggest()["question"] == s.targets[1].question
