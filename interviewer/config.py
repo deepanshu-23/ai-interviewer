@@ -25,7 +25,7 @@ H = {
     "not_author_min_contradictions": Heuristic(2, "chosen", "Not knowing is not enough, and one conflict can be a slip. One admission of not writing the code also counts."),
     "not_author_max_supported_ratio": Heuristic(0.34, "chosen", "Supported answers divided by judged answers. Above a third, the picture is mixed, so the verdict is Inconclusive."),
     "single_commit_share": Heuristic(0.8, "chosen", "One commit with this share of all added lines looks like a bulk upload. It is one sign among several and never decides a verdict alone."),
-    "min_answer_words": Heuristic(4, "chosen", "Shorter answers are treated as no answer, unless they contain a real detail from the code."),
+    "max_failed_in_project": Heuristic(2, "chosen", "After this many answers in a row that show nothing, the interview moves to another project."),
 }
 
 

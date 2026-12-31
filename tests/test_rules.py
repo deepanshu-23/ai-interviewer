@@ -7,7 +7,7 @@ import pytest
 from interviewer import guard
 from interviewer.code import load_repo
 from interviewer.documents import match_projects, requirements, resume_projects
-from interviewer.judge import _ADMITS, Judged, judge, new_details, split_answer
+from interviewer.judge import Judged, judge, new_details, split_answer
 from interviewer.plan import Target
 from interviewer.ranking import rank
 from interviewer.llm import NoModel
@@ -91,10 +91,15 @@ def test_repository_orders_are_reported_with_line_and_never_reach_the_model(tmp_
 
 class Fake:
     """Returns prepared replies in order."""
-    def __init__(self, *replies):
-        self.replies = list(replies)
+    def __init__(self, *replies, intent="explains", sure="yes"):
+        self.replies, self.intent, self.sure = list(replies), intent, sure
 
-    def ask(self, *a, **k):
+    def ask(self, system, user, schema, *a, **k):
+        fields = schema["properties"]
+        if "intent" in fields:
+            return {"meaning": "m", "intent": self.intent, "tries_to_explain": self.intent == "explains"}
+        if "answer" in fields:
+            return {"answer": self.sure}
         return self.replies.pop(0)
 
 
@@ -165,20 +170,13 @@ def test_ranking_ignores_input_order_and_places_inconclusive_between(tmp_path):
     assert first == rank({"path": str(jd)}, rows[::-1])
 
 
-def test_admissions_are_about_the_code_and_not_about_a_missing_test():
-    for yes in ("I didn't write it.", "Honestly my friend wrote this code.", "I copied the project from GitHub.", "I never read the code"):
-        assert _ADMITS.search(yes), yes
-    for no in ("I didn't write the tests first.", "I did not write that much CSS.", "my teammate wrote the README"):
-        assert not _ADMITS.search(no), no
-
-
 def test_language_keywords_are_not_details():
     assert new_details("While it runs, truncate and break.", "How?", "while x:\n    truncate(x)\n    break", set()) == []
 
 
 def interviewer_with(*targets):
     s = Interviewer(NoModel())
-    s.mode, s.judged, s.current, s.waiting, s.turn, s.odd, s.followed, s.skipped = "copilot", [], None, None, 0, [], set(), {}
+    s.mode, s.judged, s.current, s.waiting, s.turn, s.odd, s.followed, s.skipped, s.opened = "copilot", [], None, None, 0, [], set(), {}, False
     s.attempts, s.repos, s.projects, s.reqs, s.search = [], {}, [], [], Search([])
     s.targets = list(targets)
     return s
@@ -189,15 +187,50 @@ def planned(i):
     return Target(**{**t.__dict__, "id": f"T{i}", "question": f"Planned question number {i} about topic{i}?", "evidence": {**t.evidence, "start_line": i}})
 
 
-def test_a_question_is_not_repeated_after_ask_it_and_i_dont_know():
-    s = interviewer_with(planned(1), planned(2), planned(3))
+def play(s, *answers):
     asked = []
-    for _ in range(3):
-        q = s.suggest()["question"]
-        asked.append(q)
+    for a in answers:
+        q = s.suggest()
+        if q["question"] is None:
+            return asked + [None]
+        asked.append(q["question"])
         s.asked("ask it")
-        s.record("i dont know to be honest, been some time")
-    assert asked == [t.question for t in s.targets] and s.suggest()["question"] is None
+        s.record(a)
+    return asked
+
+
+def test_junk_answers_switch_project_then_offer_a_choice_then_stop():
+    other = planned(3)
+    other.repo, other.project = "r2", "P2"
+    s = interviewer_with(planned(1), planned(2), planned(4), other)
+    s._model = Fake(intent="dodges")
+    asked = play(s, "hi", "nice weather", "good question sir", "", "hi", "hi")
+    assert asked[:3] == [s.targets[0].question, s.targets[1].question, other.question]      # two in P, then P2
+    assert asked[3].startswith("You can choose now") and asked[4] is None and len(set(asked)) == len(asked)
+
+
+def test_a_stray_key_accepts_the_suggestion():
+    s = interviewer_with(planned(1))
+    s.suggest()
+    s.asked("h")
+    assert s.current[1] == s.targets[0].question
+
+
+def test_what_the_candidate_does_decides_what_happens_next():
+    say = "some words about something"
+    helped = judge(Fake(intent="had_help"), 1, target(), "How?", say, VOCAB)
+    assert helped.helped and not helped.admission and helped.level == 0
+    dodge = judge(Fake(intent="dodges"), 1, target(), "How?", say, VOCAB)
+    assert dodge.level == 0 and not dodge.contradicted
+    assert judge(Fake(intent="asks_to_repeat"), 1, target(), "How?", say, VOCAB).level == -1
+    assert judge(Fake(intent="did_not_write"), 1, target(), "How?", say, VOCAB).admission
+    assert not judge(Fake(intent="did_not_write", sure="no"), 1, target(), "How?", say, VOCAB).admission      # needs two votes
+
+
+def test_a_right_guess_counts_and_a_wrong_guess_is_not_a_lie():
+    right = judge(Fake({**reply("supported"), "fit": "answers"}, intent="does_not_know"), 1, target(), "How?", "Not sure, I think it adds one to next_id.", VOCAB)
+    wrong = judge(Fake({**reply("contradicted"), "fit": "wrong"}, intent="does_not_know"), 1, target(), "How?", "Not sure, maybe it asks a server.", VOCAB)
+    assert right.level == 2 and wrong.level == 0 and not wrong.contradicted
 
 
 def test_a_skipped_question_goes_to_the_back():

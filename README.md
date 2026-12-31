@@ -33,6 +33,7 @@ Notebook: open `notebook/ai_interviewer.ipynb` on Kaggle or Colab with a T4 GPU.
 | `interviewer/skills.py`, `claims.py` | Checks resume claims and job requirements against the code |
 | `interviewer/plan.py` | Plans the questions |
 | `interviewer/search.py` | Finds the code an interviewer's own question is about (BM25) |
+| `interviewer/listen.py` | Reads what the candidate means: explaining, dodging, not knowing, or saying who did the work |
 | `interviewer/judge.py` | Checks one answer against the code |
 | `interviewer/report.py`, `ranking.py` | Rules for verdicts, levels and ranking |
 | `interviewer/guard.py` | Finds and removes text that tries to instruct the system |

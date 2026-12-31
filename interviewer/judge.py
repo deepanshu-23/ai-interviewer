@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from .code import answer_evidence, words
 from .config import h
 from .guard import clean_text, is_injection
+from .listen import listen
 
 SYSTEM = (
     "You compare a candidate's spoken answer with their project code. You report facts and never decide who wrote the code. "
@@ -13,7 +14,10 @@ SYSTEM = (
     "was done or what it costs, 'proposed_change' says what they would change, 'other' is general talk that would fit any project. Status: 'supported': the code shows it is true. "
     "'contradicted': the code does something else, or the sentence names a tool, database or step that this code clearly does not use. "
     "'cannot_tell': opinions, reasons, plans, or anything too vague to check. Different words for the same thing still count as supported. How the code used to be "
-    "before a fix is 'cannot_tell', not 'contradicted'."
+    "before a fix is 'supported' if the change shows it, otherwise 'cannot_tell'. "
+    "First choose 'fit', by meaning and not by shared words: 'answers' if it answers the "
+    "question asked and agrees with the code, 'partly' if it answers only some of it or stays general, 'wrong' if it answers the question but the code shows "
+    "a different fact or reason, 'off_topic' if it does not answer the question asked, even if it uses the same words."
 )
 CHECK = {"type": "object", "properties": {
     "sentence": {"type": "integer"},
@@ -23,20 +27,15 @@ CHECK = {"type": "object", "properties": {
 
 def schema(sentences):
     return {"type": "object", "properties": {
+        "fit": {"type": "string", "enum": ["answers", "partly", "wrong", "off_topic"]},
         "checks": {"type": "array", "minItems": sentences, "maxItems": sentences, "items": CHECK},
         "missing": {"type": "string", "maxLength": 200}, "follow_up": {"type": "string", "maxLength": 220}},
-        "required": ["checks", "missing", "follow_up"]}
+        "required": ["fit", "checks", "missing", "follow_up"]}
 
 
 CONFIRM = {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["true", "false", "unclear"]}}, "required": ["verdict"]}
 MAX_SENTENCES = 6
 
-_THING = r"((it|this|that)\b(?! \w)|(this|that|the) (whole |entire |actual )?(code|project|app|application|repo|repository|function|part|program|system)\b)"
-_ADMITS = re.compile(
-    rf"\b(i (did ?n[o']?t|did not|have ?n[o']?t|never) (write|wrote|written|build|built|make|made|code|coded|do|read) {_THING}"
-    rf"|(my )?(friend|teammate|senior|brother|roommate|freelancer) (wrote|built|made|did|coded) {_THING}"
-    r"|(copied|took|downloaded|cloned) (it|this|that|the (code|project|repo|app)) from)", re.I)
-_UNKNOWN = re.compile(r"\b(i (do ?n[o']?t|do not) (know|remember|recall)|no idea|not (sure|familiar)|(did ?n[o']?t|never) read the code|can'?t (say|remember|recall)|i forgot)\b", re.I)
 # Words any textbook answer would contain. Naming them does not show knowledge of this project.
 _GENERIC = set("""cache cached caching key keys value values user users data database db request requests response server client api
 code function functions class method methods return returns error errors time python java javascript redis sql query table list dict
@@ -61,7 +60,10 @@ class Judged:
     contradicted: list = field(default_factory=list)    # (text, evidence objects)
     details: list = field(default_factory=list)
     admission: str = ""
-    unknown: bool = False
+    helped: str = ""                                    # the words where the candidate says who or what helped
+    intent: str = "explains"                            # what the candidate is doing, see listen.py
+    says: str = ""                                      # the meaning in a few words, shown to the interviewer only
+    fit: str = ""                                       # answers, partly, wrong or off_topic, compared with the code
     ignored: list = field(default_factory=list)
     missing: str = ""
     follow_up: str = ""
@@ -138,27 +140,35 @@ def judge(model, turn, target, question, raw_answer, vocabulary, earlier=(), hea
     parts, ignored = split_answer(raw_answer)
     answer = " ".join(p for _, p in parts)
     j = Judged(turn, target, question, raw_answer, ignored=ignored)
-    m = _ADMITS.search(raw_answer)
-    j.admission = m.group(0) if m else ""
-    j.details = new_details(answer, question + " " + heard, target.snippet, vocabulary)
-    j.unknown = bool(_UNKNOWN.search(answer)) and not j.details
-    count = len(answer.split())
-    if not parts or count < h("min_answer_words") and not j.details or (j.unknown and count < 15):
-        j.missing = "The answer gave nothing to check."
+    j.intent, says, explains = listen(model, question, answer)
+    j.says = "" if is_injection(says) else says
+    if raw_answer.strip() and not parts:
+        j.intent = "no_content"
+    words_of = j.quote_evidence()
+    if j.intent == "did_not_write":
+        j.admission = words_of["quote"]
+    if j.intent == "had_help":
+        j.helped = words_of["quote"]
+    if j.intent == "asks_to_repeat":
+        j.level = -1            # a fair question back, so it is not judged
         return j
+    if not explains and j.intent != "does_not_know":
+        return j
+    j.details = new_details(answer, question + " " + heard, target.snippet, vocabulary)
     code = target.snippet[:4500].splitlines()
     r = model.ask(SYSTEM, f"QUESTION: {question}\n\nCODE ({target.label}):\n" + "\n".join(code)
                   + ("\n\nEARLIER ANSWERS (context only):\n" + "\n".join(f"- {a}" for a in earlier) if earlier else "")
                   + "\n\nANSWER:\n" + "\n".join(f"[{i}] {p}" for i, (_, p) in enumerate(parts, 1))
                   + f"\n\nCheck all {len(parts)} answer sentences. In 'missing', name one important thing in the code the answer "
                   "left out, at most 12 words, in English. In 'follow_up', write one spoken question, at most 20 words, starting with How, Why or What, that leads the candidate "
-                  "there without telling them what the code does.", schema(len(parts)), 420)
+                  "there without telling them what the code does.", schema(len(parts)), 480)
     if r is None:
         j.missing = "This answer could not be checked."
         j.level = -1
         return j
     j.raw = r
     j.missing, j.follow_up = _norm(re.sub(r"[^\x00-\x7f]+", " ", r["missing"])), _norm(r["follow_up"])
+    j.fit = r.get("fit", "")
     seen, confirms, conflicts, kinds = set(), 0, [], set()
     for c in r["checks"]:
         n = c["sentence"]
@@ -172,7 +182,7 @@ def judge(model, turn, target, question, raw_answer, vocabulary, earlier=(), hea
             j.supported += ev
         if c["status"] != "contradicted":
             kinds.add(c["kind"])
-        elif confirms < 2:
+        elif confirms < 2 and j.intent != "does_not_know":      # a guess that is offered as a guess is not a false statement
             confirms += 1
             if confirm_conflict(model, plain, target.snippet, line):
                 conflicts.append((quote, ev))
@@ -194,8 +204,15 @@ def judge(model, turn, target, question, raw_answer, vocabulary, earlier=(), hea
             j.level = 3
         if target.kind == "extend" and "proposed_change" in kinds:
             j.level = 4
-    if j.contradicted:
+    if j.contradicted or j.fit == "wrong" and len(j.details) < 2:
         j.level = min(j.level, 1)
+    if j.fit == "off_topic" and len(j.details) < 2:      # shared words are not an answer
+        j.level = 0
+    if j.intent == "does_not_know":      # "not sure, but I think ..." followed by the right answer is an answer
+        if j.level and j.fit in ("answers", "partly"):
+            j.intent = "explains"
+        else:
+            j.level = 0
     if not j.supported and j.level:
         j.supported = [j.quote_evidence(), target.evidence]
     return j

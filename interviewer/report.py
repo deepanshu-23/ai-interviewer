@@ -91,6 +91,17 @@ def final_report(projects, reqs, judged, extra):
         verdict, evidence = "Inconclusive", _unique([e for j in good + bad for e in proof(j)])
         open_points = [f"{t}: {why}" for v, why, t in asked if v != "Author"]
         text = "There is not enough evidence for a firm verdict." + (" " + "; ".join(open_points) + "." if open_points else "")
+    if judged:
+        dodged = sum(j.intent == "dodges" for j in judged)
+        empty = sum(j.level == 0 and (j.intent != "explains" or j.fit == "off_topic") for j in judged)
+        text += f" Of {len(judged)} answers, {len(good)} were good, {s['contradictions']} conflicted with the code and {empty} did not answer the question."
+        if dodged:
+            text += f" The candidate avoided the question {dodged} time(s)."
+        if verdict == "Inconclusive" and not good and empty * 2 >= len(judged):
+            text += " The candidate showed no knowledge of the code. This does not prove that they did not write it, but nothing here supports the claim that they did."
+    for j in judged:
+        if j.helped:
+            text += f" In turn {j.turn} the candidate said they had help: \"{j.helped}\"."
     skills, gaps = {}, []
     for a in AREAS:
         here = [j for j in judged if j.target.area == a]

@@ -23,7 +23,17 @@ _YES_NO = re.compile(r"(does|do|did|is|are|was|were|has|have|had|can|could|will|
 PREP_SECONDS = 420      # Safety stop: after this, remaining questions use templates. Not reached in normal runs.
 # What an interviewer types to accept the suggested question in the text harness.
 _ACCEPT = re.compile(r"\W*(ask|ask (it|this|that)( question)?|yes|y|ok(ay)?|sure|go( ahead)?|next|continue|enter|same|suggested( question)?)\W*", re.I)
+_OPEN = re.compile(r"\bwhich parts?\b.*\b(best|yourself)\b", re.I)      # the candidate chooses the code
 CLAIM_CHECKS = 12       # Model calls spent on resume claims, most relevant project first.
+
+
+_NO_ANSWER = {"silent": "The candidate gave no answer.", "no_content": "This is not an answer to the question.",
+              "dodges": "The candidate avoids the question.", "asks_to_repeat": "The candidate did not understand the question. Ask it in a simpler way.",
+              "does_not_know": "The candidate does not know or remember this part. That alone does not count against them."}
+# The same question in fewer words, for someone who did not understand it.
+_SIMPLE = {"history": "What problem did you have, that made you change this code?", "built": "How did you make {x}?", "how": "What does {x} do when it runs?",
+           "why": "Why did you make {x} this way and not another way?", "extend": "If the project gets much more data, what would you change in {x}?",
+           "test": "What does {x} check?", "file": "What is {x} for?", "gap": "Where in your project could you use this skill?", "open": "Which part of your code do you know best, and what does it do?"}
 
 
 class Interviewer:
@@ -39,7 +49,7 @@ class Interviewer:
     # ---- prepare ----
     def start(self, resume, repos, job_description, build_results, mode="copilot"):
         began = time.monotonic()
-        self.mode, self.judged, self.current, self.waiting, self.turn, self.odd, self.followed, self.skipped = mode, [], None, None, 0, [], set(), {}
+        self.mode, self.judged, self.current, self.waiting, self.turn, self.odd, self.followed, self.skipped, self.opened = mode, [], None, None, 0, [], set(), {}, False
         text = as_text(resume)
         self.reqs = requirements(as_text(job_description))
         name = next((l.strip() for l in text.splitlines() if l.strip()), "")
@@ -129,6 +139,11 @@ class Interviewer:
         left = [t for t in self.targets if t not in done and self.skipped.get(t.id, 0) < 2 and not self._settled(t)]
         return sorted(left, key=lambda t: self.skipped.get(t.id, 0))
 
+    def _stuck(self, repo):
+        """True when the last answers about this project all showed nothing."""
+        last = [j for j in self.judged if j.target.repo == repo][-int(h("max_failed_in_project")):]
+        return len(last) == h("max_failed_in_project") and all(j.level == 0 for j in last)
+
     def suggest(self):
         if self.turn >= h("max_questions"):
             return self._stop("The limit of 10 questions is reached.")
@@ -136,18 +151,35 @@ class Interviewer:
         s = signals(self.judged)
         if self.mode == "ai_only" and s["failures"] >= h("not_author_min_failures") + 2 and not s["supported"] and s["contradictions"]:
             return self._stop("Several answers failed and conflict with the code, so more questions would not change the result.")
+        if last and last.helped and "helped" not in self.followed:
+            self.followed.add("helped")
+            return self._offer(self._open_target(), last.follow_up, "The candidate says they had help. That is fine, so find out which part is their own.")
         # One follow-up at most on the same code, and none after "I don't know": a second try there only makes people nervous.
         again = len(self.judged) > 1 and self.judged[-2].target.evidence == last.target.evidence
-        if last and last.follow_up and not last.good and not last.admission and not last.unknown and not again \
+        if last and last.follow_up and not last.good and not last.admission and not again and last.intent in ("explains", "asks_to_repeat") and last.fit != "off_topic" \
                 and last.target.id not in self.followed and h("max_questions") - self.turn > min(len(left), 3):
             self.followed.add(last.target.id)
             return self._offer(last.target, last.follow_up,
-                               "The last answer conflicts with the code, so give the candidate a chance to explain." if last.contradicted
+                               "The candidate did not understand the question, so ask it in a simpler way." if last.intent == "asks_to_repeat"
+                               else "The last answer conflicts with the code, so give the candidate a chance to explain." if last.contradicted
+                               else "The last answer does not match the code, so give the candidate a second try." if last.fit == "wrong"
                                else "The last answer was too general to check, so go one step deeper on the same code.")
         if not left:
             return self._stop("Every planned area has been covered.")
+        here = last.target.repo if last else None
+        free = [t for t in left if not self._stuck(t.repo)]
+        if not free and not self.opened:
+            self.opened = True
+            names = [p["title"] for p in self.projects if p["repo"]][:3]
+            return self._offer(self._open_target(), f"You can choose now. Which part of {' or '.join(names)} do you know best, and how does it work, step by step?",
+                               "Several answers in a row showed nothing, so give the candidate a fair chance with code they pick themselves.")
+        if not free:
+            return self._stop("The candidate gave no usable answers, also about code they could choose, so more questions would not change the result.")
+        if free[0].repo != here and last and self._stuck(here):
+            return self._offer(free[0], free[0].question, f"{int(h('max_failed_in_project'))} answers in a row about {last.target.project} showed nothing, so switch to another project. " + free[0].reason)
+        left = free
         move = "" if not last else "The last area is clear, so move on. " if last.good else \
-            "The candidate does not remember that part, so try another one. " if last.unknown else "That part stays open, so try another one. " if again else ""
+            "The candidate does not remember that part, so try another one. " if last.intent == "does_not_know" else "The last answer did not answer the question, so move on. " if last.level == 0 and (last.intent != "explains" or last.fit == "off_topic") else "That part stays open, so try another one. " if again else ""
         return self._offer(left[0], left[0].question, move + left[0].reason)
 
     def _offer(self, t, question, reason):
@@ -170,8 +202,9 @@ class Interviewer:
     def asked(self, question):
         self.turn += 1
         q = re.sub(r"\s+", " ", question).strip()
-        if self.waiting and (_ACCEPT.fullmatch(q) or _same(q, self.waiting[1])):
-            self.current = (self.waiting[0], self.waiting[1] if _ACCEPT.fullmatch(q) else q)
+        accept = bool(_ACCEPT.fullmatch(q)) or not re.search(r"[^\W\d_]{3,}", q)       # a stray key is not a new question
+        if self.waiting and (accept or _same(q, self.waiting[1])):
+            self.current = (self.waiting[0], self.waiting[1] if accept else q)
         else:
             if self.waiting and self.waiting[1] == self.waiting[0].question:
                 self.skipped[self.waiting[0].id] = self.skipped.get(self.waiting[0].id, 0) + 1
@@ -179,8 +212,28 @@ class Interviewer:
         self.waiting = None
         return {}
 
+    def _open_target(self):
+        base = next((j.target for j in reversed(self.judged)), self.targets[0])
+        return Target(**{**base.__dict__, "id": f"Q{self.turn + 1}", "area": "understanding", "kind": "open", "reqs": [], "topic": "",
+                         "reason": "The candidate chooses the code.", "symbol": None})
+
+    def _chosen(self, t, answer):
+        """The code a candidate talks about when they may choose. Without a match, the question stays on the last code."""
+        for p in self.projects:
+            if p["repo"] and p["title"].lower() in answer.lower():
+                hit = self.search.top(answer, 1, p["repo"].name)
+                break
+        else:
+            hit = self.search.top(answer, 1)
+        if not hit:
+            return t
+        p = next(p for p in self.projects if p["repo"] and p["repo"].name == hit[0].repo)
+        return Target(**{**symbol_target(p["repo"], p["title"], hit[0], "understanding", "how", t.reason).__dict__, "id": t.id})
+
     def _locate(self, q):
         """Find what the interviewer's own question is about, and which area it tests."""
+        if _OPEN.search(q) and self.targets:
+            return self._open_target()
         low = q.lower()
         area, kind = ("design_reasoning", "extend") if re.search(r"what if|suppose|would you change|how would you|scale|extend|add support", low) else \
                      ("design_reasoning", "why") if re.search(r"\bwhy\b|trade.?off|instead of|alternative|choose|chose", low) else \
@@ -212,10 +265,13 @@ class Interviewer:
         if off_limits(q) or not t.evidence:
             self.odd.append(self.turn)
             return {"assessment": "This question is not about the project or the job, so the answer is not judged.", "follow_up": None, "evidence": []}
+        asked_about, t = t, self._chosen(t, candidate_answer) if t.kind == "open" else t
         vocab = self.repos[t.repo].vocabulary if t.repo in self.repos else set()
         earlier = [j.answer[:250] for j in self.judged if j.target.repo == t.repo][-2:]
         heard = " ".join([t.project, t.topic] + [x.question for x in self.judged if x.target.repo == t.repo])
         j = judge(self.model, self.turn, t, q, candidate_answer, vocab, earlier, heard)
+        if j.level == 0 and j.intent != "explains":
+            j.target = asked_about      # nothing was chosen
         j.follow_up = self._follow_up(j)
         self.judged.append(j)
         self.attempts += [{"where": f"answer of turn {self.turn}", "quote": s, "evidence": [answer_evidence(self.turn, s)]} for s in j.ignored]
@@ -227,7 +283,12 @@ class Interviewer:
             return "Which parts of this project did you write yourself?"
         if j.contradicted:
             return re.sub(r"\s+", " ", f"You said \"{j.contradicted[0][0]}\". Can you walk me through the part of {j.target.label} that does that?")
-        if j.unknown:
+        if j.helped:
+            return f"Which part of {j.target.project} did you write yourself? Pick one and explain how it works, step by step."
+        if j.intent in ("asks_to_repeat", "dodges"):
+            simple = _SIMPLE.get(j.target.kind, _SIMPLE["how"]).format(x=j.target.label)
+            return simple if j.intent == "asks_to_repeat" else f"I would still like to hear about this. {simple}"
+        if j.intent == "does_not_know":
             return f"That is fine. Which part of {j.target.project} do you remember best, and how does it work?"
         if q.endswith("?") and not _YES_NO.match(q) and not gives_away(q, j.target, j.question + " " + j.answer) and not off_limits(q) and len(q.split()) <= 45 and not _same(q, j.question) and not any(_same(q, x.question) for x in self.judged):
             return q
@@ -238,18 +299,30 @@ class Interviewer:
         return f"Can you take one concrete example and tell me what happens in {j.target.label}, step by step?"
 
     def _assess(self, j):
-        if j.level < 0:
+        if j.level < 0 and j.intent != "asks_to_repeat":
             return "This answer could not be checked automatically. Please judge it yourself."
         if j.admission:
             text = f"The candidate says they did not write this part: \"{j.admission}\"."
         elif j.contradicted:
             text = f"Conflicts with the code: \"{j.contradicted[0][0]}\"."
+        elif j.intent in _NO_ANSWER:
+            text = _NO_ANSWER[j.intent]
+        elif j.helped and j.level == 0:
+            text = "This does not answer the question, but it says who did the work."
+        elif j.fit == "off_topic" and j.level == 0:
+            text = "Off topic. This does not answer the question."
+        elif j.fit == "wrong" and j.level <= 1:
+            text = "It answers the question, but the code shows something else."
         elif j.level == 0:
-            text = "No checkable answer to this question."
+            text = "On topic, but the code does not confirm it."
         else:
             text = {1: "Relevant, but general. It could not be tied closely to this code.", 2: "Good. It explains how the code works, and the code agrees.",
                     3: "Strong. It explains how it works and why it was done this way.",
                     4: "Very strong. It adapts the code to the new constraint in a workable way."}[j.level]
+        if j.says and 0 <= j.level < 2 and not j.contradicted and j.intent not in ("silent", "no_content", "does_not_know"):
+            text += f" Meaning: {j.says}."
+        if j.helped:
+            text += " They also say they had help. That does not count against them, but ask which part is their own."
         if j.details:
             text += " Details the question did not mention: " + ", ".join(j.details[:5]) + "."
         if j.doubts:
@@ -261,6 +334,8 @@ class Interviewer:
         return text
 
     def notes(self):
+        words_for = {"silent": "no answer", "no_content": "no real answer", "does_not_know": "does not remember", "dodges": "avoided the question",
+                     "asks_to_repeat": "did not understand the question", "had_help": "says they had help", "off_topic": "answered something else", "wrong": "gave a different explanation than the code shows"}
         out = {"verified": [], "contradicted": [], "unclear": []}
         for j in self.judged:
             where = f"Turn {j.turn}, {j.target.project}, {j.target.label}"
@@ -270,7 +345,9 @@ class Interviewer:
             elif j.good:
                 out["verified"].append({"text": f"{where}: explained correctly, level {j.level}.", "evidence": proof(j)})
             else:
-                out["unclear"].append({"text": f"{where}: {'no usable answer' if j.level <= 0 else 'too general to confirm'}.", "evidence": proof(j)})
+                out["unclear"].append({"text": f"{where}: {words_for.get(j.intent) or words_for.get(j.fit) or ('not confirmed by the code' if j.level <= 0 else 'too general to confirm')}.", "evidence": proof(j)})
+            if j.helped:
+                out["unclear"].append({"text": f"Turn {j.turn}: the candidate says they had help: \"{j.helped}\".", "evidence": [answer_evidence(j.turn, j.helped)]})
         for p in self.projects:
             out["contradicted"] += [{"text": f"Resume, {p['title']}: {c['claim']}", "evidence": c["evidence"]} for c in p["claims"] if c["status"] == "contradicted"]
             if p["repo"] and not any(j.target.repo == p["repo"].name for j in self.judged):
