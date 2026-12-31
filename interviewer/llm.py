@@ -1,10 +1,21 @@
 """Local model wrapper. Same input gives the same output: greedy decoding, fixed seed, and a cleared cache per call."""
+import ctypes
+import glob
 import json
 import os
 
 
+def preload_cuda():
+    """Loads the CUDA 12 libraries from CUDA_LIB_DIR, for machines such as Kaggle where the system has another version."""
+    folder = os.environ.get("CUDA_LIB_DIR")
+    for name in ("libcudart.so.12", "libcublasLt.so.12", "libcublas.so.12") if folder else ():
+        for path in glob.glob(os.path.join(folder, "**", name), recursive=True)[:1]:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+
+
 class LocalModel:
     def __init__(self, path, n_ctx=6144, gpu_layers=-1, threads=None):
+        preload_cuda()
         from llama_cpp import Llama
         self.llm = Llama(model_path=path, n_ctx=n_ctx, n_gpu_layers=gpu_layers, seed=7, n_batch=512,
                          n_threads=threads or os.cpu_count(), verbose=False)

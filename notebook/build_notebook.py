@@ -24,7 +24,7 @@ cell("markdown", """
 # AI interviewer
 
 Set the accelerator to **GPU T4** and turn **Internet on** for the setup cells. Add the starter kit as a dataset, then run all cells.
-Installing llama.cpp for the GPU takes several minutes the first time.
+The setup downloads about 3.5 GB.
 """)
 cell("code", """
 import os
@@ -64,22 +64,48 @@ for path in ["requirements.txt", "get_model.py", "measure.py"] + sorted(os.path.
     if not path.endswith("__main__.py"):
         cell("code", f"%%writefile ai-interviewer-app/{path}\n{read(path)}")
 cell("code", """
+import hashlib
 import shutil
+import urllib.request
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"     # Kaggle offers two T4s, the system must fit on one
 if not shutil.which("nvidia-smi"):
-    raise RuntimeError("No GPU found. Set the accelerator to GPU T4 and run all cells again.")
-if not shutil.which("nvcc") and os.path.isfile("/usr/local/cuda/bin/nvcc"):
-    os.environ["PATH"] += ":/usr/local/cuda/bin"
-if not shutil.which("nvcc"):
-    raise RuntimeError("The CUDA compiler nvcc is missing in this notebook image.")
-# Exact versions only. llama.cpp is compiled for the T4 (CUDA architecture 75) from its pinned source package.
-env = {**os.environ, "CMAKE_ARGS": "-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75 "
-       "-DLLAVA_BUILD=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined", "FORCE_CMAKE": "1"}
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(WORK, "requirements.txt")], check=True, env=env)
+    raise RuntimeError("No GPU found. Set the accelerator to GPU T4 x2 and run all cells again.")
+
+
+def pip(*args):
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", *args], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("Install failed:" + chr(10) + (r.stdout + r.stderr)[-3000:])
+
+
+# The official ready-made llama-cpp-python 0.3.16 for CUDA 12.4, checked by SHA-256. It is plain Python plus C libraries, so it works
+# on any Python 3. The file is renamed because pip only accepts the Python version written in the name.
+WHEEL = os.path.join(WORK, "llama_cpp_python-0.3.16-py3-none-linux_x86_64.whl")
+URL = "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.16-cu124/llama_cpp_python-0.3.16-cp312-cp312-linux_x86_64.whl"
+print("1/4 Downloading the model runner", flush=True)
+urllib.request.urlretrieve(URL, WHEEL)
+with open(WHEEL, "rb") as f:
+    if hashlib.file_digest(f, "sha256").hexdigest() != "431fd9e68ff699bfa9ae6a01b05a0b6ddc0de97aa63c503e84141ae408502a11":
+        raise RuntimeError("The downloaded llama-cpp-python file is not the expected one.")
+print("2/4 Installing", flush=True)
+with open(os.path.join(WORK, "requirements.txt")) as f:
+    pip(*[line.strip() for line in f if line.strip() and not line.startswith("llama-cpp-python")])
+pip("--no-deps", "--force-reinstall", WHEEL)
+os.remove(WHEEL)
+# Matching CUDA 12.4 libraries in their own folder, so the ones Kaggle installed stay as they are.
+os.environ["CUDA_LIB_DIR"] = os.path.join(WORK, "cuda")
+pip("--no-deps", "--upgrade", "--target", os.environ["CUDA_LIB_DIR"], "nvidia-cuda-runtime-cu12==12.4.127", "nvidia-cublas-cu12==12.4.5.8")
+print("3/4 Downloading the model", flush=True)
 MODEL = os.path.join(WORK, "model.gguf")
 subprocess.run([sys.executable, os.path.join(WORK, "get_model.py"), MODEL], check=True)
 os.environ["MODEL_PATH"] = MODEL
+print("4/4 Checking that the GPU works", flush=True)
+check = subprocess.run([sys.executable, "-c", "from interviewer.llm import preload_cuda; preload_cuda(); import llama_cpp; "
+                        "print('GPU ready:', llama_cpp.llama_supports_gpu_offload())"], capture_output=True, text=True, cwd=WORK)
+print(check.stdout, flush=True)
+if "GPU ready: True" not in check.stdout:
+    raise RuntimeError("The model runner cannot use the GPU:" + chr(10) + (check.stdout + check.stderr)[-3000:])
 """)
 cell("code", """
 # Setup is done. Nothing below this line uses the network.
