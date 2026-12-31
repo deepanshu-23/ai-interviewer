@@ -38,6 +38,8 @@ Notebook: open `notebook/ai_interviewer.ipynb` on Kaggle or Colab with a T4 GPU.
 | `interviewer/guard.py` | Finds and removes text that tries to instruct the system |
 | `interviewer/config.py` | Every heuristic number and where it came from |
 
+Measured speed and memory: `docs/latency.md`.
+
 The model only compares sentences with code and words the questions. Plain rules decide the levels, the verdict and the ranking.
 
 ## Tests

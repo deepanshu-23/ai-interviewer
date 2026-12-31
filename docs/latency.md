@@ -1,13 +1,20 @@
 # Latency report
 
-**Not measured on a T4 yet.** Run `python measure.py path/to/starter-kit docs/latency.md` on a T4, or set `MEASURE = True` in the notebook.
-It replaces this file with preparation time per candidate, time per suggestion, time per answer and peak GPU memory.
+Measured on Kaggle, one Tesla T4, on 31 December 2026. Times in seconds, recorded by the harness with its demo script.
 
-Measured so far on a 4-core CPU without a GPU, with the same model:
+| Candidate | Preparation (start) | Suggestion, mean / max | Checking an answer, mean / max | Report, mean / max |
+| --- | --- | --- | --- | --- |
+| candidate_01 | 43.7 | 0.00 / 0.00 | 3.43 / 3.53 | 0.00 / 0.00 |
+| candidate_02 | 50.6 | 0.00 / 0.00 | 3.88 / 4.47 | 0.00 / 0.00 |
+| candidate_03 | 47.1 | 0.00 / 0.00 | 2.88 / 3.34 | 0.00 / 0.00 |
+| candidate_04 | 37.6 | 0.00 / 0.00 | 2.83 / 3.22 | 0.00 / 0.00 |
+| candidate_05 | 48.3 | 0.00 / 0.00 | 3.16 / 3.29 | 0.00 / 0.00 |
+| candidate_06 | 38.5 | 0.00 / 0.00 | 3.41 / 3.60 | 0.00 / 0.00 |
 
-| Step | Time |
-| --- | --- |
-| Preparation (candidates 4, 5 and 6) | 181 to 306 s (limit 600 s) |
-| Checking one answer | 14 to 60 s (limit 20 s, so a GPU is needed) |
+Limits: 600 s for preparation, 20 s for every other call. All six runs finished with exit code 0.
 
-Model file: 2.5 GB. Docker image: 4.1 GB.
+Peak GPU memory: 3835 MiB of the T4's 16 GB. Model file: 2.5 GB.
+
+Suggestions take almost no time because the questions are written during preparation, and the follow-up is written while an answer is checked.
+
+To repeat this, set `MEASURE = True` in the notebook, or run `python measure.py path/to/starter-kit docs/latency.md`.
