@@ -4,16 +4,17 @@ import subprocess
 
 import pytest
 
-from interviewer import guard
+from interviewer import guard, llm
 from interviewer.code import load_repo
 from interviewer.documents import match_projects, requirements, resume_projects
-from interviewer.judge import Judged, judge, new_details, split_answer
+from interviewer.judge import Judged, gives_away, judge, settle, names_code, split_answer
+from interviewer.context import Piece, constants, find_names, pack
 from interviewer.plan import Target
 from interviewer.ranking import rank
 from interviewer.llm import NoModel
 from interviewer.search import Search
 from interviewer.system import Interviewer
-from interviewer.report import project_verdict, signals
+from interviewer.report import final_report, project_verdict, signals
 
 RESUME = """Asha Example
 SKILLS
@@ -64,10 +65,9 @@ def test_answer_split_keeps_exact_words_and_drops_orders():
     assert all(p[0] in raw for p in parts)
 
 
-def test_details_ignore_what_the_question_gave_away():
-    code = "def add(self):\n    self.next_id += 1\n    limit = 120"
-    got = new_details("I used next_id and max 120 in add with a cache", "How does add work?", code, {"next_id", "add"})
-    assert got == ["next_id", "120"]
+def test_follow_ups_do_not_use_names_the_candidate_never_said():
+    assert names_code("How does next_id change after a delete?", target(), "ids go up") == ["next_id"]
+    assert names_code("How does next_id change after a delete?", target(), "it uses next_id") == []
 
 
 def make_repo(path, readme="# x\n"):
@@ -90,9 +90,12 @@ def test_repository_orders_are_reported_with_line_and_never_reach_the_model(tmp_
 
 
 class Fake:
-    """Returns prepared replies in order."""
-    def __init__(self, *replies, intent="explains", sure="yes"):
-        self.replies, self.intent, self.sure = list(replies), intent, sure
+    """Plays the model. marks: one (kind, match, guess) for each point of an answer."""
+    def __init__(self, *marks, intent="explains", sure="yes", second="false", pair=None, praise="true", kind="how", depth="how"):
+        self.marks, self.intent, self.sure, self.second, self.pair, self.praise, self.kind, self.depth = marks, intent, sure, second, pair, praise, kind, depth
+
+    def hurry(self, seconds):
+        pass
 
     def ask(self, system, user, schema, *a, **k):
         fields = schema["properties"]
@@ -100,39 +103,60 @@ class Fake:
             return {"meaning": "m", "intent": self.intent, "tries_to_explain": self.intent == "explains"}
         if "answer" in fields:
             return {"answer": self.sure}
-        return self.replies.pop(0)
+        if "points" in fields:
+            return {"points": [{"point": f"point number {i}", "kind": m[0]} for i, m in enumerate(self.marks)]}
+        if "checks" in fields:
+            return {"checks": [{"code_does": "adds one to next_id", "match": m[1]} for m in self.marks], "missing": "", "follow_up": ""}
+        if "guesses" in fields:
+            return {"guesses": [m[2] for m in self.marks]}
+        if "pairs" in fields:
+            again = [m for m in self.marks if m[1] == "same" or m[:2] == FALSE[:2]]
+            return {"pairs": [self.pair or {"same": "agree", "different": "clash"}[m[1]] for m in again]}
+        if "verdicts" in fields:       # second: the look at a point that conflicts, praise: the look at a point that fits
+            return {"verdicts": [self.second if m[1] == "different" else self.praise for m in self.marks if (m[0] in ("behaviour", "past_problem") or m[0] == "own_role" and "history" in str(self.kind)) and m[1] != "not_shown"]}
+        if "kinds" in fields:
+            return {"kinds": [self.depth] * fields["kinds"]["minItems"]}
+        if "verdict" in fields:
+            return {"verdict": self.second}
 
 
-def reply(*status, kind="what_code_does"):
-    return {"checks": [{"sentence": i, "kind": kind, "status": s} for i, s in enumerate(status, 1)], "missing": "", "follow_up": ""}
+TRUE, KNOWN, FALSE = ("behaviour", "same", "easy_to_guess"), ("behaviour", "same", "hard_to_guess"), ("behaviour", "different", "easy_to_guess")
+WHY, IDEA = ("reason", "same", "easy_to_guess"), ("idea", "not_shown", "easy_to_guess")
 
 
 def target(tid="T1", kind="how"):
     code = "def add(self, title):\n    note_id = self.next_id\n    self.next_id += 1"
     ev = {"type": "code", "repo": "r", "path": "a.py", "start_line": 1, "end_line": 3}
-    return Target(tid, "understanding", kind, "P", "r", "add in a.py", code, ev, "", 1, 3, code.split("\n"))
+    return Target(tid, "understanding", kind, "P", "r", "adding notes", ev, "", pieces=[Piece("add in a.py", code, ev, 1, 3, tuple(code.split("\n")))], snippet=code)
 
 
-VOCAB = {"next_id", "note_id"}
+def level(*marks, kind="how", **k):
+    return judge(Fake(*marks, kind=kind, **k), 1, target(kind=kind), "How are ids made?", "It takes the next number and then adds one.")
 
 
-def test_level_needs_a_supported_claim_and_an_unprompted_detail():
-    good = judge(Fake(reply("supported")), 1, target(), "How are ids made?", "It takes next_id and then adds one to it.", VOCAB)
-    vague = judge(Fake(reply("supported")), 1, target(), "How are ids made?", "It makes a new value in a safe and robust way.", VOCAB)
-    assert (good.level, vague.level) == (2, 1)
-    assert good.supported[1]["start_line"] in (2, 3)
+def test_levels_follow_from_what_is_true_and_what_is_hard_to_guess():
+    assert [level(TRUE).level, level(KNOWN).level, level(TRUE, TRUE).level, level(KNOWN, WHY).level] == [1, 2, 2, 3]
+    assert level(TRUE, TRUE, ("behaviour", "not_shown", "easy_to_guess")).level == 1       # some right, some wrong, like a bluffer
+    assert level(KNOWN, pair="clash").level == 0
+    wrong = level(TRUE, TRUE, praise="false")       # sounded right, but the code says no: no credit, and no accusation either
+    assert wrong.level == 0 and not wrong.contradicted and wrong.points[0]["match"] == "unsure"
+    assert level(IDEA, kind="extend").level == 0 and level(TRUE, IDEA, kind="extend").level == 4
+    assert level(KNOWN).supported[1]["start_line"] == 2 or level(KNOWN).supported[1]["start_line"] == 3
+    assert level().level == 0       # praise only, nothing to check
 
 
 def test_contradiction_needs_two_votes():
-    text = "It asks the database server for a random value."
-    yes = judge(Fake(reply("contradicted"), {"verdict": "false"}), 1, target(), "How?", text, VOCAB)
-    no = judge(Fake(reply("contradicted"), {"verdict": "unclear"}), 1, target(), "How?", text, VOCAB)
-    assert yes.contradicted and not no.contradicted
+    assert level(FALSE).contradicted and not level(FALSE, second="unclear").contradicted
+    assert not level(("past_problem", "different", "easy_to_guess")).contradicted      # old behaviour can't be checked in today's code
+
+
+def test_a_wrong_tick_is_corrected_before_it_counts():
+    assert not level(FALSE, pair="agree").contradicted and level(FALSE, pair="agree", second="true").level == 1
+    assert not level(FALSE, pair="unrelated").contradicted
 
 
 def test_one_doubt_in_a_good_answer_is_not_a_contradiction():
-    j = judge(Fake(reply("supported", "contradicted"), {"verdict": "false"}), 1, target(), "How?",
-              "It takes next_id and then adds one. It never goes back after that at all.", VOCAB)
+    j = level(TRUE, KNOWN, FALSE)
     assert j.level == 2 and j.doubts and not j.contradicted
 
 
@@ -155,6 +179,18 @@ def test_not_knowing_alone_is_never_not_author():
     assert signals(person([2, 3, 0]))["ratio"] == 0.67
 
 
+def test_an_author_who_forgot_the_details_can_still_pass():
+    from interviewer.plan import Target as T
+    def verdict(levels):
+        js = person(levels)
+        for j in js:
+            j.details = []
+            j.target = T(**{**j.target.__dict__, "repo": "r"})
+        p = {"title": "P", "repo": type("R", (), {"name": "r"}), "origin": [], "claims": []}
+        return final_report([p], [], js, [])["verdict"]
+    assert verdict([2, 2, 1, 2, 3, 1]) == "Author" and verdict([2, 2, 2, 1, 1]) == "Inconclusive" and verdict([1, 1, 2, 0, 0]) == "Inconclusive"
+
+
 def fake_report(verdict, level):
     return {"verdict": verdict, "skills": {a: {"level": level} for a in ("ownership", "understanding", "design_reasoning")},
             "job_fit": [{"requirement": "Python.", "level": level}]}
@@ -170,13 +206,9 @@ def test_ranking_ignores_input_order_and_places_inconclusive_between(tmp_path):
     assert first == rank({"path": str(jd)}, rows[::-1])
 
 
-def test_language_keywords_are_not_details():
-    assert new_details("While it runs, truncate and break.", "How?", "while x:\n    truncate(x)\n    break", set()) == []
-
-
 def interviewer_with(*targets):
     s = Interviewer(NoModel())
-    s.mode, s.judged, s.current, s.waiting, s.turn, s.odd, s.followed, s.skipped, s.opened = "copilot", [], None, None, 0, [], set(), {}, False
+    s.mode, s.judged, s.current, s.waiting, s.turn, s.odd, s.followed, s.skipped, s.opened = "copilot", [], None, None, 0, [], set(), {}, set()
     s.attempts, s.repos, s.projects, s.reqs, s.search = [], {}, [], [], Search([])
     s.targets = list(targets)
     return s
@@ -217,20 +249,25 @@ def test_a_stray_key_accepts_the_suggestion():
 
 
 def test_what_the_candidate_does_decides_what_happens_next():
-    say = "some words about something"
-    helped = judge(Fake(intent="had_help"), 1, target(), "How?", say, VOCAB)
+    helped = level(intent="had_help")
     assert helped.helped and not helped.admission and helped.level == 0
-    dodge = judge(Fake(intent="dodges"), 1, target(), "How?", say, VOCAB)
+    dodge = level(intent="dodges")
     assert dodge.level == 0 and not dodge.contradicted
-    assert judge(Fake(intent="asks_to_repeat"), 1, target(), "How?", say, VOCAB).level == -1
-    assert judge(Fake(intent="did_not_write"), 1, target(), "How?", say, VOCAB).admission
-    assert not judge(Fake(intent="did_not_write", sure="no"), 1, target(), "How?", say, VOCAB).admission      # needs two votes
+    assert level(intent="asks_to_repeat").level == -1
+    assert level(intent="did_not_write").admission
+    assert not level(intent="did_not_write", sure="no").admission      # needs two votes
 
 
 def test_a_right_guess_counts_and_a_wrong_guess_is_not_a_lie():
-    right = judge(Fake({**reply("supported"), "fit": "answers"}, intent="does_not_know"), 1, target(), "How?", "Not sure, I think it adds one to next_id.", VOCAB)
-    wrong = judge(Fake({**reply("contradicted"), "fit": "wrong"}, intent="does_not_know"), 1, target(), "How?", "Not sure, maybe it asks a server.", VOCAB)
+    right, wrong = level(TRUE, TRUE, intent="does_not_know"), level(FALSE, intent="does_not_know")
     assert right.level == 2 and wrong.level == 0 and not wrong.contradicted
+
+
+def test_someone_who_forgot_may_pick_a_part_once_per_project():
+    s = interviewer_with(planned(1), planned(2), planned(3))
+    s._model = Fake(intent="does_not_know")
+    asked = play(s, "i forgot", "no idea")
+    assert asked[0] == s.targets[0].question and "remember best" in asked[1]
 
 
 def test_a_skipped_question_goes_to_the_back():
@@ -239,3 +276,76 @@ def test_a_skipped_question_goes_to_the_back():
     s.asked("How long did the whole thing take?")
     s.record("i dont know")
     assert s.suggest()["question"] == s.targets[1].question
+
+
+def test_a_table_outside_a_function_is_added_and_the_pack_stays_small(tmp_path):
+    r = make_repo(str(tmp_path / "r"))
+    r.files["b.py"] = "RULES = {\n    'new': ['sent'],\n}\n\ndef ok(a, b):\n    return b in RULES[a]\n"
+    s = type(r.symbols[0])("r", "b.py", "ok", 5, 6, "def ok(a, b):\n    return b in RULES[a]")
+    found = constants(r, [s])
+    assert [(p.start, p.end) for p in found] == [(1, 3)] and "'sent'" in found[0].text
+    used, text = pack(found + [Piece("long", "x" * 9000, {"start_line": 9})] * 5, 3000)
+    assert len(used) == 2 and len(text) < 3100
+
+
+def test_function_names_from_the_model_are_found_in_any_form(tmp_path):
+    r = make_repo(str(tmp_path / "r"))
+    assert all([s.name for s in find_names(r, [n])] == ["add"] for n in ("add", "a.add", "a.py: add", "add(x, y)")) and not find_names(r, ["nothing"])
+
+
+def test_feedback_has_one_part_per_line_and_explains_the_level():
+    s = interviewer_with(planned(1))
+    s._model = Fake(TRUE)
+    s.suggest()
+    s.asked("ask it")
+    lines = s.record("It takes the next number and then adds one.")["assessment"].split("\n")
+    assert lines[0] == "Level 1 of 4 (can say what it does)" and lines[2].startswith("Meaning:")
+
+
+def test_spare_questions_are_asked_only_while_the_verdict_is_open():
+    spare = planned(2)
+    spare.spare = True
+    s = interviewer_with(planned(1), spare)
+    s._model = Fake(intent="dodges")
+    assert play(s, "hi", "hi")[1] == spare.question
+
+
+def test_no_model_call_starts_after_the_time_is_used_up():
+    m = llm.LocalModel.__new__(llm.LocalModel)
+    m.until, m.timed = None, True
+    m.hurry(-1)
+    assert m.ask("", "", {}) is None
+    m.hurry(None)
+    assert m.until is None
+
+
+def test_follow_up_does_not_give_the_answer_away():
+    t = target()
+    assert gives_away("How does the title get its next number?", t, "it makes ids")
+    assert not gives_away("How does that work for a new title?", t, "a new title gets saved")
+
+
+def test_an_idea_for_something_missing_is_not_a_false_claim():
+    assert level(FALSE).contradicted and not level(FALSE, kind="gap").contradicted
+
+
+def test_a_remembered_fix_counts_even_when_the_old_problem_is_not_in_the_code():
+    fix, before = ("own_role", "same", "easy_to_guess"), ("past_problem", "not_shown", "easy_to_guess")
+    assert level(fix, TRUE, before, kind="history").level == 2
+    assert level(fix, TRUE).level == 1       # elsewhere, naming your part proves nothing
+
+
+def test_a_reason_that_anyone_could_give_proves_nothing_alone():
+    assert level(TRUE, WHY).level == 1 and level(("reason", "same", "hard_to_guess")).level == 3
+
+
+def test_settle_needs_agreement():
+    assert settle("same", "true", "unrelated", False) == "same" and settle("same", "unclear", "agree", False) == "same"
+    assert settle("same", "false", "agree", False) == settle("same", "unclear", "unrelated", False) == settle("same", "true", "clash", False) == "unsure"
+    assert settle("different", "false", "clash", False) == "different" and settle("different", "unclear", "clash", False) == "unsure"
+
+
+def test_saying_what_it_does_is_level_one_however_many_true_points():
+    assert level(TRUE, TRUE, depth="what").level == 1 and level(KNOWN, depth="what").level == 1
+    assert level(TRUE, TRUE, depth="how").level == 2
+    assert level(KNOWN, WHY, depth="what").level == 1 and level(TRUE, IDEA, kind="extend", depth="what").level == 1

@@ -85,7 +85,6 @@ class Repo:
     symbols: list = field(default_factory=list)
     commits: list = field(default_factory=list)
     injections: list = field(default_factory=list)
-    vocabulary: set = field(default_factory=set)
 
 
 _PARSERS = {}
@@ -249,7 +248,6 @@ def load_repo(name, path):
         s.score = round(size + min(s.branches, 8) / 8 + 0.8 * min(len(s.decisions), 3)
                         + 0.1 * min(churn.get(s.file, 0), 5) - (3 if test else 0)
                         - (0.8 if s.name.lower() in ("main", "run", "init", "__init__") else 0), 4)
-        repo.vocabulary |= {w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", s.text)}
     repo.symbols.sort(key=lambda s: (-s.score, s.file, s.start))
     return repo
 

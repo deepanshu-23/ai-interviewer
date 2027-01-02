@@ -3,6 +3,9 @@ import ctypes
 import glob
 import json
 import os
+import time
+
+ANSWER_SECONDS = 15      # After this many seconds on one answer, no new model call is started, so the limit of 20 s holds. Not reached in normal runs.
 
 
 def preload_cuda():
@@ -16,13 +19,19 @@ def preload_cuda():
 class LocalModel:
     def __init__(self, path, n_ctx=6144, gpu_layers=-1, threads=None):
         preload_cuda()
-        from llama_cpp import Llama
+        from llama_cpp import Llama, llama_supports_gpu_offload
         self.llm = Llama(model_path=path, n_ctx=n_ctx, n_gpu_layers=gpu_layers, seed=7, n_batch=512,
                          n_threads=threads or os.cpu_count(), verbose=False)
-        self.calls = 0
+        self.calls, self.until, self.timed = 0, None, gpu_layers != 0 and llama_supports_gpu_offload()     # a CPU is only for development, so it gets no limit
+
+    def hurry(self, seconds):
+        """Sets or clears (None) the time after which `ask` gives no answer. Every caller then takes the careful choice."""
+        self.until = time.monotonic() + seconds if seconds and self.timed else None
 
     def ask(self, system, user, schema, max_tokens=400):
         """Returns a dict that follows the JSON schema, or None if the output was cut off."""
+        if self.until and time.monotonic() > self.until:
+            return None
         self.llm.reset()
         self.calls += 1
         r = self.llm.create_chat_completion(
@@ -38,6 +47,9 @@ class LocalModel:
 class NoModel:
     """Stands in when there is no model. Questions come from templates and answers cannot be verified."""
     calls = 0
+
+    def hurry(self, seconds):
+        pass
 
     def ask(self, *a, **k):
         return None

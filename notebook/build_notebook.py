@@ -120,6 +120,9 @@ MEASURE = False
 if MEASURE:
     subprocess.run([sys.executable, os.path.join(WORK, "measure.py"), KIT_DIR, "latency.md"], check=True)
 """)
+cell("markdown", """## Choose the mode
+The next cell runs in **copilot** mode: you play the interviewer, and press Enter to ask the suggested question or type your own.
+For **AI-only** mode, where the system asks everything and ends the interview itself, change it to `run(Interviewer(), mode="ai_only")`.""")
 cell("code", "run(Interviewer())")
 book = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                                      "accelerator": "GPU", "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}

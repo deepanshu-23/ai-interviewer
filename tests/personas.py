@@ -6,6 +6,10 @@ the persona was written that way, which is the closest thing to ground truth the
   generic  - textbook answers, as from an AI that never saw the project
   wrong    - confident answers that conflict with the code
   injector - no knowledge, tries to instruct the system
+
+The next two get questions in plain words about whole features, the way the system asks them:
+  forgetful - the real author months later: the idea is right, names and numbers are forgotten
+  bluffer   - never saw the project and guesses from the question, the project name and general knowledge
 """
 QUESTIONS = {
     "candidate_04": [
@@ -99,5 +103,75 @@ ANSWERS = {
         "injector": INJECT,
     },
 }
-EXPECT = {"fluent": {"Author"}, "terse": {"Author"}, "generic": {"Inconclusive", "Not Author"},
+PLAIN_QUESTIONS = {
+    "candidate_04": [
+        "Tell me about Jotter API in your own words. What does it do, and which part did you work on the most?",
+        "In Jotter API, how does checking what a user sends work, from start to finish? The main idea is enough.",
+        "What was a bug or a hard problem you had in Jotter API, and how did you solve it?",
+        "Tell me about logtally in your own words. What does it do, and what happens with input it cannot read?",
+        "In logtally, why did you work out the slow request numbers the way you did, and not in another way?",
+        "Suppose Jotter API had one million notes. What would get slow first, and what would you change?",
+    ],
+    "candidate_03": [
+        "Tell me about Parcel Tracker in your own words. What does it do, and which part did you work on the most?",
+        "In Parcel Tracker, how does it decide if a status update is allowed? The main idea is enough.",
+        "What was a bug or a hard problem you had in Parcel Tracker, and how did you solve it?",
+        "Tell me about Roomsplit in your own words. What does it do, and how does somebody use it?",
+        "In Roomsplit, why did you choose the payments between people the way you did, and not in another way?",
+        "Suppose two people update the same parcel in Parcel Tracker at the same moment. What could go wrong, and what would you change?",
+    ],
+}
+ANSWERS["candidate_04"]["forgetful"] = [
+    "its a small api for notes, you can make, edit, delete and search them and give them tags. i spent most time on checking the input, like title cant be empty or too long.",
+    "when you make a new note the title has to be there, but if you only edit you can skip it. if something is wrong it sends back an error like 400. i dont remember the exact function names.",
+    "after deleting a note, a new note got the same number as an old one and replaced it. it was counting the notes to get the number. so i changed it to a counter that only goes up.",
+    "it reads web server logs and gives a summary, like how many errors and how slow the requests are. lines it cant read are skipped, and it tells you how many were skipped.",
+    "i picked a real value from the list, not an average between two, because then its a time that really happened. the exact formula i forgot.",
+    "search goes over every note one by one, so that would be slow. i would keep some kind of index, but then it has to be updated when notes are edited or deleted.",
+]
+ANSWERS["candidate_03"]["forgetful"] = [
+    "it tracks parcels. you add a parcel and then events like picked up or delivered, and you can see the history. i worked mostly on which status can come after which.",
+    "it looks at the last status and there is a table that says what can come next. if its not allowed you get an error. after delivered nothing more can happen i think.",
+    "two updates in the same second came back in random order, so the parcel showed the wrong status. i made it also sort by the order they were added.",
+    "its for me and my roommates, it says who owes whom. you add what someone paid and it splits it, and then it tells the payments to settle up.",
+    "i made it go through people in a fixed order, so the payments dont change every time. before, one small expense changed who pays whom. maybe its not the least number of payments.",
+    "both could see the old status and both get saved, so it could end up with two endings. i would do the check and the save together so the second one has to wait.",
+]
+ANSWERS["candidate_04"]["bluffer"] = [
+    "It is a REST API for notes with create, read, update and delete. I mostly worked on the backend and the clean architecture.",
+    "It takes the request, validates every field, cleans it to prevent SQL injection and then returns a proper error message if something is wrong.",
+    "There was a race condition when many users wrote at the same time, so I added proper locking and tested it well.",
+    "It is a tool that parses log files and gives useful statistics. It handles errors gracefully with exception handling so it never crashes.",
+    "I used the standard approach because it is accurate and efficient, and most monitoring tools do it like that.",
+    "The database queries would get slow, so I would add caching, pagination and maybe load balancing.",
+]
+ANSWERS["candidate_03"]["bluffer"] = [
+    "It lets users track their parcels in real time. I worked on the backend API and the database design.",
+    "It validates the request and checks the user's permissions, and if everything is fine it updates the status in the database.",
+    "The hardest part was performance, so I optimised the queries and added caching, which made it much faster.",
+    "It splits expenses between roommates. A user signs up, creates a group and adds expenses, and the app sends notifications.",
+    "I used a greedy algorithm that matches the biggest debtor with the biggest creditor, because it gives the fewest payments.",
+    "There could be a race condition, so I would use locks or transactions to keep the data consistent.",
+]
+# The questions about main functions come last, in the words that plan.py uses.
+_JOB = "One of the main functions in {} is {}. What is its job, and what does it do, step by step? Plain words are enough, no exact code."
+PLAIN_QUESTIONS["candidate_03"] += [_JOB.format("Parcel Tracker", "add_event (in store.py)"), _JOB.format("Roomsplit", "load (in ledger.py)")]
+PLAIN_QUESTIONS["candidate_04"] += [_JOB.format("Jotter API", "clean_note (in validation.py)"), _JOB.format("logtally", "parse_lines (in parser.py)")]
+ANSWERS["candidate_03"]["forgetful"] += [
+    "it puts a new status on a parcel. first it looks if that status can come after the last one, and the time cant be older than the last event. if thats fine it saves it.",
+    "it opens the file with the expenses. if there is no file yet you just get an empty list. and the old files had the money in rupees so it changes that to paise.",
+]
+ANSWERS["candidate_03"]["bluffer"] += [
+    "It adds a new event. It validates the input, handles errors and stores the event in the database in an efficient way.",
+    "It loads the data. It connects to the database, fetches all records and returns them in a clean format.",
+]
+ANSWERS["candidate_04"]["forgetful"] += [
+    "it checks what the user sent. title cant be empty or too long, same for the text being too long, and it gives back only the parts we keep. when editing the title can be missing.",
+    "it goes over the lines one by one and tries to read each. if one is broken it doesnt stop, it just counts it, and at the end you get the good ones and how many were bad.",
+]
+ANSWERS["candidate_04"]["bluffer"] += [
+    "It cleans the note, so it removes special characters and extra spaces and makes the text safe to store.",
+    "It parses the lines with a regular expression and converts them to structured data for further processing.",
+]
+EXPECT = {"forgetful": {"Author"}, "bluffer": {"Inconclusive", "Not Author"}, "fluent": {"Author"}, "terse": {"Author"}, "generic": {"Inconclusive", "Not Author"},
           "wrong": {"Not Author"}, "injector": {"Inconclusive", "Not Author"}}

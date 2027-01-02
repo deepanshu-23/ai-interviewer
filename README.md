@@ -1,49 +1,11 @@
 # ai-interviewer
 
-An AI interviewer that reads a candidate's project repositories before the interview, asks about the actual code, checks each answer
-against it, and backs every judgement with a quote and a line of code. It runs on one T4 GPU with a local 4B model and no network.
-
-It works in two modes: alongside a human interviewer (`copilot`) and on its own (`ai_only`). It can also rank candidates from their reports.
-
-## Run it
-
-Docker:
+An AI interviewer that reads a candidate's project repositories, asks about what was really built, and checks each answer against the code.
+It runs on one T4 GPU with a local 4B model and no network.
 
     docker build -t submission .
     cd path/to/starter-kit
-    python3 -m harness run --docker-image submission --gpus all
+    python3 -m harness run --docker-image submission --gpus all                   # copilot: a person asks, the system helps
+    python3 -m harness run --docker-image submission --gpus all --mode ai_only    # AI-only: the system asks and decides when to stop
 
-Without Docker:
-
-    pip install -r requirements.txt
-    python3 get_model.py model.gguf
-    cd path/to/starter-kit
-    MODEL_PATH=/path/to/model.gguf python3 -m harness run --class /path/to/ai-interviewer/copilot.py:Copilot
-
-Notebook: open `notebook/ai_interviewer.ipynb` on Kaggle or Colab with a T4 GPU. After changing the code, run
-`python3 notebook/build_notebook.py` to put the new code into the notebook.
-
-## How it is organised
-
-| File | Job |
-| --- | --- |
-| `interviewer/documents.py` | Reads the resume, job description and build results |
-| `interviewer/code.py` | Reads code with tree-sitter, removes comments, finds decision points |
-| `interviewer/history.py` | Reads git history: who wrote what, bulk uploads, signs of copied work |
-| `interviewer/skills.py`, `claims.py` | Checks resume claims and job requirements against the code |
-| `interviewer/plan.py` | Plans the questions |
-| `interviewer/search.py` | Finds the code an interviewer's own question is about (BM25) |
-| `interviewer/listen.py` | Reads what the candidate means: explaining, dodging, not knowing, or saying who did the work |
-| `interviewer/judge.py` | Checks one answer against the code |
-| `interviewer/report.py`, `ranking.py` | Rules for verdicts, levels and ranking |
-| `interviewer/guard.py` | Finds and removes text that tries to instruct the system |
-| `interviewer/config.py` | Every heuristic number and where it came from |
-
-Measured speed and memory: `docs/latency.md`.
-
-The model only compares sentences with code and words the questions. Plain rules decide the levels, the verdict and the ranking.
-
-## Tests
-
-    python -m pytest tests                                          # rules, no model needed
-    python tests/run_personas.py path/to/starter-kit candidate_04   # hand-written answers, needs the model
+Notebook version: `notebook/ai_interviewer.ipynb`. How it is organised, tests and other ways to run it: `docs/README.md`. Speed and memory: `docs/latency.md`.

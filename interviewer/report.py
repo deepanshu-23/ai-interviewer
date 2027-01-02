@@ -34,10 +34,12 @@ def signals(judged):
     usable = [j for j in judged if j.level >= 0]
     good = [j for j in usable if j.good]
     failed = {j.target.id for j in usable if j.failed} - {j.target.id for j in good}
-    return {"judged": len(usable), "supported": len(good), "specific": sum(len(j.details) >= 2 for j in good),
+    # "What does it do?" is fully answered at level 1, so that answer counts neither for nor against in the share of good answers.
+    counted = [j for j in usable if j.good or not (j.target.kind == "overview" and j.level == 1)]
+    return {"judged": len(usable), "supported": len(good), "specific": sum(bool(j.details) for j in good),
             "failures": len(failed), "contradictions": sum(bool(j.contradicted or j.admission) for j in usable),
             "admitted": any(j.admission for j in usable),
-            "ratio": round(len(good) / len(usable), 2) if usable else 0.0}
+            "ratio": round(len(good) / len(counted), 2) if counted else 0.0}
 
 
 def conflicts(s):
@@ -54,7 +56,7 @@ def project_verdict(judged, p):
     origin_ev = [e for _, _, e in p["origin"]]
     if not good and s["failures"] >= 2 and (conflicts(s) or copied):
         return "Not Author", _unique([e for j in bad for e in proof(j)] + origin_ev), "failed answers on this project's own code"
-    if s["supported"] >= 2 and s["specific"] >= 1 and s["contradictions"] * 2 <= s["supported"]:
+    if s["supported"] >= 2 and (s["specific"] >= 1 or s["ratio"] >= 0.5 and not s["contradictions"]) and s["contradictions"] * 2 <= s["supported"]:
         ev = _unique([e for j in good for e in proof(j)])
         if copied:
             return "Inconclusive", _unique(origin_ev + ev), "good answers, but the repository credits another source"
@@ -77,7 +79,10 @@ def final_report(projects, reqs, judged, extra):
     bad = [j for j in judged if j.failed and j.level >= 0]
     not_author = (s["failures"] >= h("not_author_min_failures") and conflicts(s)
                   and s["ratio"] <= h("not_author_max_supported_ratio"))
-    author = (s["supported"] >= h("author_min_supported_answers") and s["specific"] >= h("author_min_specific_answers")
+    author = (s["supported"] >= h("author_min_supported_answers")
+              and s["ratio"] >= h("author_min_supported_ratio")
+              and (s["specific"] >= h("author_min_specific_answers")
+                   or s["supported"] >= h("author_min_plain_answers") and s["ratio"] >= h("author_min_plain_ratio"))
               and s["contradictions"] * 3 <= s["supported"])
     doubts = [x for x in asked if x[0] == "Not Author" or "another source" in x[1] or "teammates" in x[1]]
     if not_author or (asked and asked[0][0] == "Not Author" and s["ratio"] <= 0.5):
@@ -86,22 +91,22 @@ def final_report(projects, reqs, judged, extra):
         text = "The candidate could not explain the code of the project they claim to have built."
     elif author and not doubts and any(x[0] == "Author" for x in asked):
         verdict, evidence = "Author", _unique([e for j in good for e in proof(j)])
-        text = "The candidate explained the code with true details that the questions did not give away."
+        text = "The candidate explained the project correctly" + (", including points that are hard to guess without having built it." if s["specific"] else " in most answers, in plain words.")
     else:
         verdict, evidence = "Inconclusive", _unique([e for j in good + bad for e in proof(j)])
         open_points = [f"{t}: {why}" for v, why, t in asked if v != "Author"]
-        text = "There is not enough evidence for a firm verdict." + (" " + "; ".join(open_points) + "." if open_points else "")
+        text = "There is not enough evidence for a firm verdict." + ("\nStill open: " + "; ".join(open_points) + "." if open_points else "")
     if judged:
         dodged = sum(j.intent == "dodges" for j in judged)
-        empty = sum(j.level == 0 and (j.intent != "explains" or j.fit == "off_topic") for j in judged)
-        text += f" Of {len(judged)} answers, {len(good)} were good, {s['contradictions']} conflicted with the code and {empty} did not answer the question."
+        empty = sum(j.level == 0 and (j.intent != "explains" or not j.points) for j in judged)
+        text += f"\nOf {len(judged)} answers, {len(good)} were good, {s['contradictions']} conflicted with the code and {empty} did not answer the question."
         if dodged:
-            text += f" The candidate avoided the question {dodged} time(s)."
+            text += f"\nAnswers that avoided the question: {dodged}."
         if verdict == "Inconclusive" and not good and empty * 2 >= len(judged):
-            text += " The candidate showed no knowledge of the code. This does not prove that they did not write it, but nothing here supports the claim that they did."
+            text += "\nThe candidate showed no knowledge of the code. This does not prove that they did not write it, but nothing here supports the claim that they did."
     for j in judged:
         if j.helped:
-            text += f" In turn {j.turn} the candidate said they had help: \"{j.helped}\"."
+            text += f"\nIn turn {j.turn} the candidate said they had help: \"{j.helped}\"."
     skills, gaps = {}, []
     for a in AREAS:
         here = [j for j in judged if j.target.area == a]
@@ -115,19 +120,22 @@ def final_report(projects, reqs, judged, extra):
         level, ev = level_from(here)
         fit.append({"requirement": r["text"], "level": level, "evidence": ev + ([{"type": "job_description", "quote": r["text"]}] if ev else [])})
         if level is None:
-            gaps.append(f"{r['text'].split(':')[0][:60]} ({'asked, level 1 not reached' if here else 'not asked'})")
+            gaps.append(f"{r['text'].split(':')[0][:60].rstrip(' .')} ({'asked, level 1 not reached' if here else 'not asked'})")
     false_claims = [c["claim"] for p in projects for c in p["claims"] if c["status"] == "contradicted"]
     if false_claims:
-        text += f" {len(false_claims)} resume claim(s) conflict with the repositories: " + " | ".join(false_claims[:4]) + "."
+        text += "\nResume claims that conflict with the repositories: " + " | ".join(false_claims[:4]).rstrip(".") + "."
     if gaps:
-        text += " No level given for: " + ", ".join(gaps) + "."
+        text += "\nNo level given for: " + ", ".join(gaps) + "."
 
     def row(name, raw, yes, no, hit):
         x = H[name]
         return {"name": name, "raw_value": raw, "threshold": x.value, "verdict": yes if hit else no, "source": f"{x.origin}: {x.why}"}
     table = [
         row("author_min_supported_answers", s["supported"], "enough correct answers", "too few correct answers", s["supported"] >= h("author_min_supported_answers")),
-        row("author_min_specific_answers", s["specific"], "enough unprompted details", "too few unprompted details", s["specific"] >= h("author_min_specific_answers")),
+        row("author_min_specific_answers", s["specific"], "enough points that are hard to guess", "too few points that are hard to guess", s["specific"] >= h("author_min_specific_answers")),
+        row("author_min_plain_answers", s["supported"], "enough good answers even without special points", "special points are needed", s["supported"] >= h("author_min_plain_answers")),
+        row("author_min_supported_ratio", s["ratio"], "at least half of the answers were good", "too many answers were not good", s["ratio"] >= h("author_min_supported_ratio")),
+        row("author_min_plain_ratio", s["ratio"], "most answers were good", "special points are needed", s["ratio"] >= h("author_min_plain_ratio")),
         row("not_author_min_failures", s["failures"], "many failed targets", "few failed targets", s["failures"] >= h("not_author_min_failures")),
         row("not_author_min_contradictions", s["contradictions"], "conflicts with the code", "too few conflicts with the code", conflicts(s)),
         row("not_author_max_supported_ratio", s["ratio"], "mostly failed answers", "enough good answers", s["ratio"] <= h("not_author_max_supported_ratio")),
